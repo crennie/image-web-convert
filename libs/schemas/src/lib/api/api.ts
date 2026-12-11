@@ -40,9 +40,12 @@ export const UploadMetaSchema = z.object({
 export type UploadMeta = z.infer<typeof UploadMetaSchema>;
 export type ApiUploadMeta = UploadMeta;
 
+// Session, operation and file IDs are used as filesystem path components.
+export const ConversionIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+
 export const ApiDownloadFilesRequestSchema = z.object({
     ids: z
-        .array(z.string().regex(/^[A-Za-z0-9_-]{1,128}$/))
+        .array(ConversionIdSchema)
         .min(1)
         .max(32)
         .refine(

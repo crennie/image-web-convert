@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
-import { processImageToMimeType } from '../image.service';
+import { encodeImage, processImageToMimeType } from '../image.service';
 
 const fixtureDir = path.resolve('tmp');
 
@@ -25,13 +25,10 @@ describe('real image conversion boundaries', () => {
         const heic = await fs.readFile(
             new URL('../../../test_data/photo.heic', import.meta.url),
         );
+        const result = await encodeImage(heic, 'image/webp');
+        expect(result.inputMeta.mime).toBe('image/heic');
+        expect((await sharp(result.buffer).metadata()).format).toBe('webp');
         await withInput(heic, async (inputPath) => {
-            const result = await processImageToMimeType({
-                inputPath,
-                outputMime: 'image/webp',
-            });
-            expect(result.inputMeta.mime).toBe('image/heic');
-            expect((await sharp(result.buffer).metadata()).format).toBe('webp');
             await expect(
                 processImageToMimeType({
                     inputPath,

@@ -54,6 +54,10 @@ async function serialized<T>(
     }
 }
 
+/** File-path callers transfer ownership of their source. HTTP receivers stream
+ * directly to the exclusive destination supplied by the store. */
+export type UploadSource = string | ((stage: string) => Promise<Fingerprint>);
+
 export class ConversionStorageError extends Error {
     readonly type = 'storage_error';
     constructor(message: string, cause?: unknown) {
@@ -579,29 +583,84 @@ export function createConversionStorage(
         });
     }
 
-    /** Ownership of the completed middleware temp file transfers to this call.
-     * Always copy into destination staging: this works across filesystems and
-     * leaves accepted input untouched by later request cleanup. */
+    async function stageUploadFile(
+        source: string,
+        stage: string,
+        operation: ConversionOperation,
+        fileId: string,
+        assertRequestActive: () => void,
+    ): Promise<Fingerprint> {
+        let stat;
+        try {
+            stat = await acceptFilesystem(
+                () => fs.lstat(source),
+                'Unable to inspect upload source',
+            );
+        } catch (error) {
+            // The temporary source can disappear when its request ends.
+            // Only a confirmed inactive request changes this to an upload
+            // transition; a missing source for an active request is I/O.
+            if (
+                error instanceof ConversionStorageIoError &&
+                missing(error.cause)
+            )
+                assertRequestActive();
+            throw error;
+        }
+        if (!stat.isFile())
+            throw new ConversionStorageError(
+                'Upload source must be a regular file',
+            );
+        acceptConversionUpload(operation, fileId, stat.size, now());
+        try {
+            await acceptFilesystem(
+                () => fs.copyFile(source, stage, fs.constants.COPYFILE_EXCL),
+                'Unable to stage upload',
+            );
+        } catch (error) {
+            if (
+                error instanceof ConversionStorageIoError &&
+                missing(error.cause)
+            ) {
+                try {
+                    await fs.lstat(source);
+                } catch (sourceError) {
+                    if (missing(sourceError)) assertRequestActive();
+                }
+            }
+            throw error;
+        }
+        await acceptFilesystem(
+            () => fs.chmod(stage, 0o600),
+            'Unable to secure upload staging',
+        );
+        return acceptFilesystem(
+            () => fingerprint(stage),
+            'Unable to verify upload staging',
+        );
+    }
+
     async function acceptUpload(
         sid: string,
         operationId: string,
         fileId: string,
-        tempPath: string,
+        source: UploadSource,
         assertRequestActive: () => void = () => undefined,
     ): Promise<StoredConversion> {
         const location = paths(sid);
         const key = location.input(fileId);
-        const relativeSource = path.relative(
-            location.directory,
-            path.resolve(tempPath),
-        );
-        if (
-            !relativeSource.startsWith(`..${path.sep}`) &&
-            !path.isAbsolute(relativeSource)
-        ) {
-            throw new ConversionStorageError(
-                'Request staging must be outside operation-owned storage',
+        if (typeof source === 'string') {
+            const relative = path.relative(
+                location.directory,
+                path.resolve(source),
             );
+            if (
+                !relative.startsWith(`..${path.sep}`) &&
+                !path.isAbsolute(relative)
+            )
+                throw new ConversionStorageError(
+                    'Request staging must be outside operation-owned storage',
+                );
         }
         if (uploadClaims.has(key))
             throw new ConversionTransitionError(
@@ -631,67 +690,19 @@ export function createConversionStorage(
                 );
                 if ('uploadedAt' in slot && slot.uploadedAt) return initial;
                 assertRequestActive();
-                let stat;
-                try {
-                    stat = await acceptFilesystem(
-                        () => fs.lstat(tempPath),
-                        'Unable to inspect upload source',
-                    );
-                } catch (error) {
-                    // The middleware may remove its temporary file on disconnect.
-                    // Only a confirmed inactive request changes this to an upload
-                    // transition; a missing source for an active request is I/O.
-                    if (
-                        error instanceof ConversionStorageIoError &&
-                        missing(error.cause)
-                    )
-                        assertRequestActive();
-                    throw error;
-                }
-                if (!stat.isFile())
-                    throw new ConversionStorageError(
-                        'Upload source must be a regular file',
-                    );
-                acceptConversionUpload(
-                    initial.operation,
-                    fileId,
-                    stat.size,
-                    now(),
-                );
-                try {
-                    await acceptFilesystem(
-                        () =>
-                            fs.copyFile(
-                                tempPath,
-                                stage,
-                                fs.constants.COPYFILE_EXCL,
-                            ),
-                        'Unable to stage upload',
-                    );
-                } catch (error) {
-                    if (
-                        error instanceof ConversionStorageIoError &&
-                        missing(error.cause)
-                    ) {
-                        try {
-                            await fs.lstat(tempPath);
-                        } catch (sourceError) {
-                            if (missing(sourceError)) assertRequestActive();
-                        }
-                    }
-                    throw error;
-                }
-                await acceptFilesystem(
-                    () => fs.chmod(stage, 0o600),
-                    'Unable to secure upload staging',
-                );
+                const input =
+                    typeof source === 'string'
+                        ? await stageUploadFile(
+                              source,
+                              stage,
+                              initial.operation,
+                              fileId,
+                              assertRequestActive,
+                          )
+                        : await source(stage);
                 await acceptFilesystem(
                     () => syncFile(stage),
                     'Unable to sync upload staging',
-                );
-                const input = await acceptFilesystem(
-                    () => fingerprint(stage),
-                    'Unable to verify upload staging',
                 );
                 return await serialized(location.info, async () => {
                     const latest = await read(sid, operationId);
@@ -730,16 +741,20 @@ export function createConversionStorage(
         }
         let cleanup: PromiseSettledResult<void>[];
         try {
-            cleanup = await Promise.allSettled([
+            const removals = [
                 acceptFilesystem(
                     () => removeIfPresent(stage),
                     'Unable to clean upload staging',
                 ),
-                acceptFilesystem(
-                    () => removeIfPresent(tempPath),
-                    'Unable to clean upload source',
-                ),
-            ]);
+            ];
+            if (typeof source === 'string')
+                removals.push(
+                    acceptFilesystem(
+                        () => removeIfPresent(source),
+                        'Unable to clean upload source',
+                    ),
+                );
+            cleanup = await Promise.allSettled(removals);
         } finally {
             uploadClaims.delete(key);
         }
@@ -1216,17 +1231,19 @@ export function createConversionStorage(
         return sessions.sort();
     }
 
-    async function pruneSettledInputs(sid: string): Promise<void> {
+    async function pruneSettledInputs(sid: string): Promise<boolean> {
         const location = paths(sid);
-        await serialized(location.info, async () => {
+        return serialized(location.info, async () => {
             const record = await read(sid);
+            let finished = true;
             for (const file of record.operation.files) {
                 if (
-                    ['completed', 'failed', 'cancelled'].includes(
-                        file.status,
-                    ) &&
-                    !uploadClaims.has(location.input(file.id))
+                    ['completed', 'failed', 'cancelled'].includes(file.status)
                 ) {
+                    if (uploadClaims.has(location.input(file.id))) {
+                        finished = false;
+                        continue;
+                    }
                     try {
                         await removeIfPresent(location.input(file.id));
                     } catch (error) {
@@ -1242,6 +1259,7 @@ export function createConversionStorage(
                     }
                 }
             }
+            return finished;
         });
     }
 

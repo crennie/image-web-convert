@@ -1,11 +1,10 @@
 import { z } from 'zod';
 import { OutputMimeTypeSchema } from '../image.js';
-import { UploadMetaSchema } from './api.js';
+import { ConversionIdSchema, UploadMetaSchema } from './api.js';
+export { ConversionIdSchema } from './api.js';
 
 const TimestampSchema = z.string().datetime({ offset: true });
 const BytesSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
-// Server-assigned identifiers may become path segments in subsequent phases.
-export const ConversionIdSchema = z.string().regex(/^[A-Za-z0-9_-]+$/);
 
 export const ApiCreateConversionRequestSchema = z
     .strictObject({

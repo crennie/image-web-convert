@@ -29,6 +29,7 @@ describe('API environment configuration', () => {
         expect(getConversionRuntimeConfig({})).toEqual({
             maxOperations: 3,
             maxUploads: 2,
+            minFreeBytes: 64 * 1024 * 1024,
             uploadIdleMs: 60000,
             uploadTotalMs: 300000,
             fileTimeoutMs: 120000,
@@ -53,6 +54,7 @@ describe('API environment configuration', () => {
     it.each([
         ['CONVERSION_MAX_OPERATIONS', '0'],
         ['CONVERSION_MAX_UPLOADS', '1.5'],
+        ['CONVERSION_MIN_FREE_BYTES', '-1'],
         ['CONVERSION_UPLOAD_IDLE_MS', '-1'],
         ['CONVERSION_UPLOAD_TOTAL_MS', '2147483648'],
         ['CONVERSION_FILE_TIMEOUT_MS', '3600001'],

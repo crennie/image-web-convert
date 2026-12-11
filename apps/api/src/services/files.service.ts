@@ -194,7 +194,13 @@ export async function writeZip(
         try {
             archive.pipe(output);
             for (const entry of entries) {
-                archive.file(entry.absPath, { name: entry.archiveName });
+                const options = {
+                    name: entry.archiveName,
+                    store:
+                        entry.contentType === 'image/jpeg' ||
+                        entry.contentType === 'image/webp',
+                };
+                archive.file(entry.absPath, options);
             }
             // Observe finalization immediately, but do not wait for it before
             // handling output errors/aborts (it may never settle after abort).

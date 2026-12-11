@@ -1,18 +1,19 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import type { Request, Response } from 'express';
 import {
     conversionSnapshot,
     acceptConversionUpload,
     ConversionTransitionError,
 } from '../services/conversions.service';
-import { receiveConversionUpload } from './conversion-upload.http';
+import {
+    MULTIPART_FRAMING_BYTES,
+    receiveConversionUpload,
+    MultipartFramingLimitError,
+} from './conversion-upload.http';
 import {
     authorizeConversion,
     conversionParam,
     conversionRuntime,
 } from './conversions.http';
-import { UPLOAD_TMP_DIR } from '../services/storage.paths';
 
 export async function create(req: Request, res: Response) {
     const session = await authorizeConversion(req, res);
@@ -87,65 +88,51 @@ export async function upload(req: Request, res: Response) {
     const disconnect = () => abort.abort();
     req.once('aborted', disconnect);
     res.once('close', disconnect);
-    let directory: string | undefined;
-    try {
-        await fs.mkdir(UPLOAD_TMP_DIR, { recursive: true });
-        directory = await fs.mkdtemp(path.join(UPLOAD_TMP_DIR, 'conversion-'));
+    const assertActive = () => {
         admission.assertActive();
-        const file = await receiveConversionUpload(
-            req,
-            directory,
-            Math.min(
-                slot.declaredBytes,
-                record.operation.limits.maxBytesPerFile,
-            ),
-            abort.signal,
-            admission.touch,
-        );
-        admission.assertActive();
-        if (abort.signal.aborted)
+        if (abort.signal.aborted || req.aborted || res.destroyed)
             throw new ConversionTransitionError(
                 'upload_error',
                 'Upload interrupted',
             );
-        let accepted;
-        try {
-            accepted = await runtime.acceptUpload(
-                sid,
-                operationId,
-                fileId,
-                file.path,
-                () => {
-                    admission.assertActive();
-                    if (abort.signal.aborted)
-                        throw new ConversionTransitionError(
-                            'upload_error',
-                            'Upload interrupted',
-                        );
-                },
-            );
-        } catch (error) {
-            if (
-                error instanceof ConversionTransitionError &&
-                (error.type === 'upload_size_mismatch' ||
-                    error.type === 'upload_limit_exceeded')
-            ) {
-                await runtime.rejectUpload(sid, operationId, fileId, {
-                    type: error.type,
-                    message: error.message,
-                });
-            }
-            throw error;
-        }
+    };
+    try {
+        assertActive();
+        await admission.reserveStorage(
+            BigInt(slot.declaredBytes) + BigInt(MULTIPART_FRAMING_BYTES),
+        );
+        assertActive();
+        const accepted = await runtime.acceptUpload(
+            sid,
+            operationId,
+            fileId,
+            (stage) =>
+                receiveConversionUpload(
+                    req,
+                    stage,
+                    slot.declaredBytes,
+                    abort.signal,
+                    admission.touch,
+                ),
+            assertActive,
+        );
         res.json(conversionSnapshot(accepted.operation));
+    } catch (error) {
+        if (
+            error instanceof ConversionTransitionError &&
+            !(error instanceof MultipartFramingLimitError) &&
+            (error.type === 'upload_size_mismatch' ||
+                error.type === 'upload_limit_exceeded')
+        ) {
+            await runtime.rejectUpload(sid, operationId, fileId, {
+                type: error.type,
+                message: error.message,
+            });
+        }
+        throw error;
     } finally {
         req.off('aborted', disconnect);
         res.off('close', disconnect);
-        try {
-            if (directory)
-                await fs.rm(directory, { recursive: true, force: true });
-        } finally {
-            admission.release();
-        }
+        admission.release();
     }
 }

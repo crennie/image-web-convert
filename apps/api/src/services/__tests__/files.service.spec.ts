@@ -243,12 +243,13 @@ describe('writeZip', () => {
             const stream = output();
             const finalization = deferred();
             archiveApi.finalize.mockReturnValue(finalization.promise);
-            const entries = [
+            const entries: ResolvedDownload[] = [
                 entry(),
                 {
                     ...entry(),
-                    absPath: '/abs/b.webp',
-                    archiveName: 'image (2).webp',
+                    absPath: '/abs/b.png',
+                    archiveName: 'image.png',
+                    contentType: 'image/png',
                 },
             ];
             const done = vi.fn();
@@ -264,8 +265,8 @@ describe('writeZip', () => {
             await pending;
             expect(archiveApi.pipe).toHaveBeenCalledWith(stream);
             expect(archiveApi.file.mock.calls).toEqual([
-                ['/abs/a.webp', { name: 'image.webp' }],
-                ['/abs/b.webp', { name: 'image (2).webp' }],
+                ['/abs/a.webp', { name: 'image.webp', store: true }],
+                ['/abs/b.png', { name: 'image.png', store: false }],
             ]);
             expect(archiveApi.destroy).not.toHaveBeenCalled();
             clean(stream);

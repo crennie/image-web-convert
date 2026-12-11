@@ -272,7 +272,7 @@ it('holds the request lease until a conversion metadata response settles', async
     );
     const response = fetch(base + '/api/sessions/sid/files/file/meta');
     await vi.waitFor(() => expect(completedOutput).toHaveBeenCalled());
-    expect(acquireLease).toHaveBeenCalledWith('sid');
+    expect(acquireLease).toHaveBeenCalledExactlyOnceWith('sid');
     expect(leaseRelease).not.toHaveBeenCalled();
     finish({ meta: { id: 'file' } });
     expect((await response).status).toBe(200);
@@ -289,6 +289,25 @@ it('rejects archive saturation before resolving current operation files', async 
     expect(response.status).toBe(503);
     expect(await response.json()).toMatchObject({ type: 'archive_busy' });
     expect(resolved).not.toHaveBeenCalled();
+});
+
+it('releases the response lease when the client leaves during operation lookup', async () => {
+    let finish!: (record: { operation: { id: string } }) => void;
+    readOperation.mockReturnValueOnce(
+        new Promise((resolve) => (finish = resolve)),
+    );
+    const controller = new AbortController();
+    const response = fetch(base + '/api/sessions/sid/files/file/meta', {
+        signal: controller.signal,
+    });
+    await vi.waitFor(() => expect(readOperation).toHaveBeenCalled());
+    controller.abort();
+    await expect(response).rejects.toThrow();
+    await vi.waitFor(() => expect(leaseRelease).toHaveBeenCalled());
+    finish({ operation: { id: 'operation' } });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(acquireLease).toHaveBeenCalledExactlyOnceWith('sid');
+    expect(completedOutput).not.toHaveBeenCalled();
 });
 
 it('handles sendFile failure before headers and terminates after headers', async () => {

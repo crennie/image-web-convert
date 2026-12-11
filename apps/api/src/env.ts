@@ -46,6 +46,11 @@ const EnvSchema = z.object({
 
     CONVERSION_MAX_OPERATIONS: z.coerce.number().int().positive().default(3),
     CONVERSION_MAX_UPLOADS: z.coerce.number().int().positive().default(2),
+    CONVERSION_MIN_FREE_BYTES: z.coerce
+        .number()
+        .int()
+        .nonnegative()
+        .default(64 * 1024 * 1024),
     CONVERSION_UPLOAD_IDLE_MS: z.coerce
         .number()
         .int()
@@ -143,6 +148,7 @@ export function getConversionRuntimeConfig(
     return {
         maxOperations: env.CONVERSION_MAX_OPERATIONS,
         maxUploads: env.CONVERSION_MAX_UPLOADS,
+        minFreeBytes: env.CONVERSION_MIN_FREE_BYTES,
         uploadIdleMs: env.CONVERSION_UPLOAD_IDLE_MS,
         uploadTotalMs: env.CONVERSION_UPLOAD_TOTAL_MS,
         fileTimeoutMs: env.CONVERSION_FILE_TIMEOUT_MS,

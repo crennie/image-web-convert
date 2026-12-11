@@ -1,6 +1,6 @@
 import sharp from 'sharp';
 import fs from 'node:fs/promises';
-import { fileTypeFromFile } from 'file-type';
+import { fileTypeFromBuffer, fileTypeFromFile } from 'file-type';
 import { DEFAULT_IMG_OPTS, type ImageProcessingOptions } from './image.config';
 import convert from 'heic-convert';
 import { ALLOWED_IMAGE_MIME, OutputMimeType } from '@image-web-convert/schemas';
@@ -15,6 +15,7 @@ export type ProcessInput = {
     // Optional worker budget for libvips encoding; does not cover HEIC decoding
     // or waiting for a libuv thread. The runtime also enforces a wall deadline.
     timeoutSeconds?: number;
+    signal?: AbortSignal;
 };
 
 export type ProcessOutput = {
@@ -51,10 +52,23 @@ export async function processImageToMimeType({
     options,
     timeoutSeconds,
 }: ProcessInput): Promise<ProcessOutput> {
+    return encodeImage(inputPath, outputMime, options, timeoutSeconds);
+}
+
+export async function encodeImage(
+    source: string | Buffer,
+    outputMime: OutputMimeType,
+    options?: Partial<ImageProcessingOptions>,
+    timeoutSeconds?: number,
+): Promise<ProcessOutput> {
     const opts: ImageProcessingOptions = { ...DEFAULT_IMG_OPTS, ...options };
 
     // 1) Magic-byte sniff
-    const ft = await fileTypeFromFile(inputPath).catch(() => undefined);
+    const ft = await (
+        typeof source === 'string'
+            ? fileTypeFromFile(source)
+            : fileTypeFromBuffer(source)
+    ).catch(() => undefined);
     const sniffedMime = ft?.mime;
     if (!sniffedMime || !ALLOWED_IMAGE_MIME.has(sniffedMime)) {
         throw new Error(
@@ -63,13 +77,13 @@ export async function processImageToMimeType({
     }
 
     // 2) Convert HEIC to sharp-processable format
-    let sharpInput: SharpSource = inputPath;
+    let sharpInput: SharpSource = source;
     if (ft.mime.includes('/heic') || ft.mime.includes('/heif')) {
         // Inspect container dimensions before heic-convert allocates a full RGBA
         // raster. This is a preflight guard, not a hard bound on native decoder work.
         let header;
         try {
-            header = await sharp(inputPath, {
+            header = await sharp(source, {
                 animated: false,
                 limitInputPixels: opts.limitInputPixels,
                 failOn: 'error',
@@ -84,7 +98,8 @@ export async function processImageToMimeType({
         ) {
             throw new Error('Image dimensions exceed the input pixel limit');
         }
-        const buffer = await fs.readFile(inputPath);
+        const buffer =
+            typeof source === 'string' ? await fs.readFile(source) : source;
         try {
             sharpInput = await convert({
                 buffer,

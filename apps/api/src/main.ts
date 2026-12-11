@@ -27,6 +27,9 @@ import {
         const { recoverConversionRequestStaging } =
             await import('./controllers/conversion-upload.http.js');
         const { UPLOAD_TMP_DIR } = await import('./services/storage.paths.js');
+        const { checkImageWorkerInstallation } =
+            await import('./services/image-worker.service.js');
+        await checkImageWorkerInstallation();
         await recoverConversionRequestStaging(UPLOAD_TMP_DIR);
         await conversions.start();
 

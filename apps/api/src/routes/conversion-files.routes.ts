@@ -39,9 +39,8 @@ router.use(
         const runtime = conversionRuntime(req);
         const sid = conversionParam(req, 'sid');
         const record = await runtime.read(sid);
-        const release = runtime.acquireSessionUse(sid);
-        res.once('close', release);
-        res.once('finish', release);
+        // The session router owns the response lease, including during lookup.
+        if (res.destroyed) return;
         res.locals.conversionOperationId = record.operation.id;
         next();
     }),

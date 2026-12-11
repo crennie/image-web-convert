@@ -1,11 +1,12 @@
 // Test-only executable. All HTTP/storage/encoding behavior is production code;
 // IPC gates only when an encoder invocation may proceed. Never shipped by api:build.
+import path from 'node:path';
 // eslint-disable-next-line @nx/enforce-module-boundaries
 import { createApp } from '../../../api/src/app';
 // eslint-disable-next-line @nx/enforce-module-boundaries
 import { createConversionRuntime } from '../../../api/src/services/conversion-runtime.service';
 // eslint-disable-next-line @nx/enforce-module-boundaries
-import { processImageToMimeType } from '../../../api/src/services/image.service';
+import { runImageWorker } from '../../../api/src/services/image-worker.service';
 // eslint-disable-next-line @nx/enforce-module-boundaries
 import { recoverConversionRequestStaging } from '../../../api/src/controllers/conversion-upload.http';
 
@@ -35,7 +36,10 @@ const runtime = createConversionRuntime({
             process.send?.({ event: 'held' });
             await gate.wait;
         }
-        return processImageToMimeType(input);
+        return runImageWorker(
+            input,
+            path.resolve('apps/api/dist/image-worker.js'),
+        );
     },
 });
 const incoming = process.env.UPLOAD_TMP_DIR;

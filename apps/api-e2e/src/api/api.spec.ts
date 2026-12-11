@@ -500,7 +500,9 @@ it('rejects manifests above the effective size limit before staging bytes', asyn
         }),
     });
     await expectApiError(response, 413, 'upload_limit_exceeded');
-    expect(await fs.readdir(api.incoming)).toEqual([]);
+    expect(await fs.readdir(path.join(api.storage, s.sid))).toEqual([
+        'session.info.json',
+    ]);
 });
 
 it('rejects malformed manifests, unsupported MIME and excess counts without consuming the session', async () => {
@@ -572,7 +574,9 @@ it('enforces the backend aggregate-byte limit independently of the per-file ceil
         }),
     });
     await expectApiError(response, 413, 'upload_limit_exceeded');
-    expect(await fs.readdir(api.incoming)).toEqual([]);
+    expect(await fs.readdir(path.join(api.storage, s.sid))).toEqual([
+        'session.info.json',
+    ]);
     const op = await create(s, 1);
     expect((await upload(s, op)).status).toBe(200);
     await diskStatus(s, 'completed');
@@ -602,7 +606,7 @@ it('cleans missing and malformed multipart uploads and permits the same slot to 
             'invalid_request',
         );
         await vi.waitFor(async () =>
-            expect(await fs.readdir(api.incoming)).toEqual([]),
+            expect(await stagedUploads(s.sid)).toEqual([]),
         );
         expect((await status(s, op)).files[0].status).toBe('awaiting_upload');
         expect(
@@ -644,6 +648,10 @@ it('records a real byte mismatch as a permanent failure while a sibling complete
     );
 });
 
+function stagedUploads(sid: string) {
+    return fs.readdir(path.join(api.storage, sid, '.conversion-staging'));
+}
+
 async function expectTimedOutUploadIsRetryable(
     options: { uploadIdleMs: number; uploadTotalMs: number },
     keepActive: boolean,
@@ -659,14 +667,14 @@ async function expectTimedOutUploadIsRetryable(
         : undefined;
     try {
         await vi.waitFor(
-            async () => expect(await fs.readdir(api.incoming)).toHaveLength(1),
+            async () => expect(await stagedUploads(s.sid)).toHaveLength(1),
             { timeout: 10_000 },
         );
         await vi.waitFor(() => expect(isClosed()).toBe(true), {
             timeout: 10_000,
         });
         await vi.waitFor(
-            async () => expect(await fs.readdir(api.incoming)).toEqual([]),
+            async () => expect(await stagedUploads(s.sid)).toEqual([]),
             { timeout: 10_000 },
         );
         expect((await status(s, op)).files[0].status).toBe('awaiting_upload');
@@ -867,13 +875,13 @@ it('cleans a genuinely disconnected multipart stream and accepts a retry on the 
     );
     try {
         await vi.waitFor(async () =>
-            expect((await fs.readdir(api.incoming)).length).toBe(1),
+            expect((await stagedUploads(s.sid)).length).toBe(1),
         );
     } finally {
         request.destroy();
     }
     await vi.waitFor(async () =>
-        expect(await fs.readdir(api.incoming)).toEqual([]),
+        expect(await stagedUploads(s.sid)).toEqual([]),
     );
     expect((await status(s, op)).files[0].status).toBe('awaiting_upload');
     expect((await upload(s, op)).status).toBe(200);
@@ -925,15 +933,15 @@ it('serializes concurrent operation intents and isolates active slot claims acro
         // Actual staging is the synchronization barrier: the first transport
         // owns the slot before its duplicate or independent uploads arrive.
         await vi.waitFor(async () =>
-            expect(await fs.readdir(api.incoming)).toHaveLength(1),
+            expect(await stagedUploads(s.sid)).toHaveLength(1),
         );
-        const staging = await fs.readdir(api.incoming);
+        const staging = await stagedUploads(s.sid);
         const duplicate = await upload(s, op);
         expect(duplicate.status).toBe(409);
         expect(ApiErrorSchema.parse(await duplicate.json()).type).toBe(
             'upload_in_progress',
         );
-        expect(await fs.readdir(api.incoming)).toEqual(staging);
+        expect(await stagedUploads(s.sid)).toEqual(staging);
         expect(
             (await api.readOperation(s.sid)).files.map((file) => file.status),
         ).toEqual(['awaiting_upload', 'awaiting_upload']);
@@ -942,7 +950,7 @@ it('serializes concurrent operation intents and isolates active slot claims acro
         // still holds its admission. No global/session-wide lock is permitted.
         expect((await upload(s, op, 1)).status).toBe(200);
         await vi.waitFor(async () =>
-            expect(await fs.readdir(api.incoming)).toEqual(staging),
+            expect(await stagedUploads(s.sid)).toEqual(staging),
         );
         expect((await upload(other, independent)).status).toBe(200);
         await diskStatus(other, 'completed');
@@ -957,7 +965,7 @@ it('serializes concurrent operation intents and isolates active slot claims acro
         request.destroy();
     }
     await vi.waitFor(async () =>
-        expect(await fs.readdir(api.incoming)).toEqual([]),
+        expect(await stagedUploads(s.sid)).toEqual([]),
     );
     expect((await upload(s, op)).status).toBe(200);
     await diskStatus(s, 'completed');
@@ -966,7 +974,7 @@ it('serializes concurrent operation intents and isolates active slot claims acro
     expect((await upload(s, op)).status).toBe(200);
     expect(await status(s, op)).toEqual(before);
     expect(await output(s, op)).toEqual(first);
-    expect(await fs.readdir(api.incoming)).toEqual([]);
+    expect(await stagedUploads(s.sid)).toEqual([]);
 });
 
 it('recovers across a process crash, retains committed output and does not replay the interrupted file', async () => {
@@ -1180,7 +1188,7 @@ it('cuts off a stalled upload at the fatal shutdown grace deadline', async () =>
     const operation = await create(active, 1);
     const stalled = partialUpload(active, operation);
     await vi.waitFor(async () => {
-        expect((await fs.readdir(api.incoming)).length).toBeGreaterThan(0);
+        expect((await stagedUploads(active.sid)).length).toBeGreaterThan(0);
     });
 
     const faulty = await session();

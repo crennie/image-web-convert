@@ -93,6 +93,22 @@ describe('validateRequestWithToken', () => {
         );
     });
 
+    it('rejects identifiers beyond the shared limit before storage lookup', async () => {
+        const onStorageFault = vi.fn();
+        mockedExtract.mockReturnValueOnce('abc');
+        const result = await validateRequestWithToken(
+            makeReq({
+                sid: 'a'.repeat(129),
+                authorization: 'Bearer abc',
+                onStorageFault,
+            }),
+            makeRes(),
+        );
+        expect(result).toMatchObject({ valid: false, status: 400 });
+        expect(mockedRead).not.toHaveBeenCalled();
+        expect(onStorageFault).not.toHaveBeenCalled();
+    });
+
     it('404 when session not found (readSessionInfo throws)', async () => {
         const req = makeReq({ authorization: 'Bearer abc' });
         const res = makeRes();

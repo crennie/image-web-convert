@@ -13,6 +13,12 @@ module.exports = {
             target: 'node',
             compiler: 'tsc',
             main: './src/main.ts',
+            additionalEntryPoints: [
+                {
+                    entryName: 'image-worker',
+                    entryPath: './src/image-worker.ts',
+                },
+            ],
             tsConfig: './tsconfig.app.json',
             assets: ['./src/assets'],
             optimization: false,
