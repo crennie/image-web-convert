@@ -25,6 +25,27 @@ export type UploadAttempt = {
     reconciliationError?: boolean;
 };
 export type UploadTask = { id: string; clientId: string; file: File };
+
+// This response is sent before the API claims a slot or consumes its body.
+export class UploadSlotsFullError extends ConversionTransportError {
+    constructor(retryAfterMs: number) {
+        super(503, retryAfterMs);
+    }
+}
+
+function uploadResponseError(xhr: XMLHttpRequest) {
+    const delay = retryAfter(xhr.getResponseHeader('Retry-After'));
+    if (xhr.status === 503) {
+        try {
+            if (JSON.parse(xhr.responseText)?.type === 'upload_slots_full')
+                return new UploadSlotsFullError(delay);
+        } catch {
+            // A proxy or broken response cannot confirm that the slot was untouched.
+        }
+    }
+    return new ConversionTransportError(xhr.status, delay);
+}
+
 export function uploadConversionFile(
     session: Session,
     operationId: string,
@@ -64,12 +85,7 @@ export function uploadConversionFile(
             fail(new DOMException('Upload aborted', 'AbortError'));
         xhr.onload = () => {
             if (xhr.status < 200 || xhr.status >= 300) {
-                fail(
-                    new ConversionTransportError(
-                        xhr.status,
-                        retryAfter(xhr.getResponseHeader('Retry-After')),
-                    ),
-                );
+                fail(uploadResponseError(xhr));
                 return;
             }
             try {
@@ -100,6 +116,7 @@ export function uploadConversionFile(
 // One scheduler for initial transfers and explicit retries. Backend processing
 // order and readiness are deliberately absent from this transport queue.
 export function createUploadQueue(options: {
+    expiresAt: number;
     send: (
         task: UploadTask,
         signal: AbortSignal,
@@ -113,6 +130,9 @@ export function createUploadQueue(options: {
     const active = new Map<string, AbortController>();
     const attempts = new Map<string, UploadAttempt>();
     let stopped = false;
+    let concurrency = 2;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let resumeAt = 0;
     const publish = (task: UploadTask, patch: Partial<UploadAttempt>) => {
         const previous = attempts.get(task.clientId);
         if (!previous) return;
@@ -121,10 +141,40 @@ export function createUploadQueue(options: {
         options.changed(task.clientId, value);
     };
     const pump = () => {
-        while (!stopped && active.size < 2 && waiting.length) {
+        if (Date.now() >= options.expiresAt) return stop();
+        while (
+            !stopped &&
+            !retryTimer &&
+            active.size < concurrency &&
+            waiting.length
+        ) {
             const task = waiting.shift();
             if (task) start(task);
         }
+    };
+    const defer = (task: UploadTask, error: UploadSlotsFullError) => {
+        const attempt = attempts.get(task.clientId)?.attempt ?? 1;
+        const backoff = 1000 * 2 ** Math.min(attempt - 1, 3);
+        const delay =
+            Math.max(backoff, error.retryAfterMs) + Math.random() * 250;
+        const now = Date.now();
+        resumeAt = Math.min(options.expiresAt, Math.max(resumeAt, now + delay));
+        concurrency = 1;
+        waiting.unshift(task);
+        publish(task, {
+            status: 'queued',
+            attempt: attempt + 1,
+            loaded: 0,
+            total: undefined,
+        });
+        clearTimeout(retryTimer);
+        retryTimer = setTimeout(
+            () => {
+                retryTimer = undefined;
+                pump();
+            },
+            Math.max(0, resumeAt - now),
+        );
     };
     const start = (task: UploadTask) => {
         const controller = new AbortController();
@@ -142,6 +192,10 @@ export function createUploadQueue(options: {
             })
             .catch((error: unknown) => {
                 if (!stopped) {
+                    if (error instanceof UploadSlotsFullError) {
+                        defer(task, error);
+                        return;
+                    }
                     publish(task, {
                         status: 'error',
                         conflict:
@@ -156,6 +210,21 @@ export function createUploadQueue(options: {
                 pump();
             });
     };
+    function stop() {
+        if (stopped) return;
+        stopped = true;
+        clearTimeout(retryTimer);
+        for (const task of waiting.splice(0))
+            publish(task, { status: 'aborted' });
+        for (const [clientId, controller] of active) {
+            const previous = attempts.get(clientId);
+            if (!previous) continue;
+            const value = { ...previous, status: 'aborted' as const };
+            attempts.set(clientId, value);
+            options.changed(clientId, value);
+            controller.abort();
+        }
+    }
     return {
         enqueue(task: UploadTask) {
             if (
@@ -173,21 +242,6 @@ export function createUploadQueue(options: {
             waiting.push(task);
             pump();
         },
-        stop() {
-            stopped = true;
-            for (const task of waiting.splice(0))
-                publish(task, { status: 'aborted' });
-            for (const [clientId, controller] of active) {
-                const previous = attempts.get(clientId);
-                if (!previous) continue;
-                const value = {
-                    ...previous,
-                    status: 'aborted' as const,
-                };
-                attempts.set(clientId, value);
-                options.changed(clientId, value);
-                controller.abort();
-            }
-        },
+        stop,
     };
 }

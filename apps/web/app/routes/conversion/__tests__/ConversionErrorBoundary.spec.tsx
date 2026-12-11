@@ -13,7 +13,12 @@ describe('ConversionErrorBoundary', () => {
             />,
         );
         expect(screen.getByRole('alert')).toBeInTheDocument();
-        expect(screen.getByText(/Something went wrong/i)).toBeInTheDocument();
+        expect(
+            screen.getByRole('heading', {
+                name: 'Something went wrong',
+                level: 1,
+            }),
+        ).toBeInTheDocument();
         expect(screen.getByText('Boom!')).toBeInTheDocument();
         expect(
             screen.getByRole('button', { name: /try again/i }),

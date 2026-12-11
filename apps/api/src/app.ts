@@ -111,16 +111,10 @@ export async function createApp(deps: AppDeps = {}): Promise<express.Express> {
     });
     app.use(limiter);
 
-    // 5) Body parsers with strict limits
-    app.use(express.json({ limit: env.BODY_LIMIT_JSON }));
-    app.use(
-        express.urlencoded({
-            extended: false,
-            limit: env.BODY_LIMIT_URLENCODED,
-        }),
-    );
-
-    // 6) Compression
+    // Only the authenticated manifest and ZIP routes invoke this parser.
+    app.locals.parseConversionJson = express.json({
+        limit: env.BODY_LIMIT_JSON,
+    });
     app.use(compression());
 
     // --------- API (Session/File Upload/Download) Handler ----

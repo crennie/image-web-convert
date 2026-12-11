@@ -4,21 +4,31 @@ import { fileURLToPath } from 'node:url';
 const advisoryId = /^GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$/;
 const severe = new Set(['high', 'critical']);
 
-function validateAudit(report, label) {
+export function validateAudit(report, label) {
     if (
         !report ||
         report.error ||
         !report.vulnerabilities ||
-        !report.metadata?.vulnerabilities
+        !report.metadata?.vulnerabilities ||
+        ['high', 'critical'].some(
+            (level) =>
+                !Number.isSafeInteger(report.metadata.vulnerabilities[level]) ||
+                report.metadata.vulnerabilities[level] < 0,
+        )
     ) {
         throw new Error(`${label} audit is missing, malformed, or failed`);
     }
     return report.metadata.vulnerabilities;
 }
 
-export function checkAuditPolicy(full, production, exceptions, today) {
-    const fullCounts = validateAudit(full, 'Full');
-    const productionCounts = validateAudit(production, 'Production');
+export function checkProductionAudit(report, label = 'Production') {
+    const counts = validateAudit(report, label);
+    if (counts.high || counts.critical)
+        throw new Error(`${label} audit has high or critical findings`);
+    return counts;
+}
+
+function checkExceptionExpiry(exceptions, today) {
     const expiryTime = Date.parse(`${exceptions.expires}T00:00:00Z`);
     if (
         !/^\d{4}-\d{2}-\d{2}$/.test(exceptions.expires) ||
@@ -28,6 +38,13 @@ export function checkAuditPolicy(full, production, exceptions, today) {
         throw new Error('Audit exception expiry must be an ISO date');
     if (!exceptions.owner || !exceptions.reason)
         throw new Error('Audit exceptions need an owner and reason');
+    if (today > exceptions.expires)
+        throw new Error(`Audit exceptions expired on ${exceptions.expires}`);
+}
+
+export function checkAuditPolicy(full, production, exceptions, today) {
+    const fullCounts = validateAudit(full, 'Full');
+    const productionCounts = checkProductionAudit(production);
     if (!Array.isArray(exceptions.devHighAdvisories))
         throw new Error('Audit exception IDs must be an array');
     const allowed = new Set(exceptions.devHighAdvisories);
@@ -37,8 +54,7 @@ export function checkAuditPolicy(full, production, exceptions, today) {
     ) {
         throw new Error('Audit exception IDs must be unique GHSA IDs');
     }
-    if (productionCounts.high || productionCounts.critical)
-        throw new Error('Production audit has high or critical findings');
+    if (allowed.size) checkExceptionExpiry(exceptions, today);
     const current = new Set();
     for (const finding of Object.values(full.vulnerabilities)) {
         if (!severe.has(finding.severity)) continue;
@@ -65,8 +81,6 @@ export function checkAuditPolicy(full, production, exceptions, today) {
         throw new Error(
             `Retire resolved audit exceptions: ${stale.join(', ')}`,
         );
-    if (allowed.size && today > exceptions.expires)
-        throw new Error(`Audit exceptions expired on ${exceptions.expires}`);
     return { fullCounts, productionCounts, exceptionCount: allowed.size };
 }
 

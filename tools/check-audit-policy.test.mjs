@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { checkAuditPolicy } from './check-audit-policy.mjs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { auditLockfile } from './audit-lockfiles.mjs';
+import {
+    checkAuditPolicy,
+    checkProductionAudit,
+} from './check-audit-policy.mjs';
 
 const advisory = {
     severity: 'high',
@@ -90,4 +96,59 @@ test('fails for production severity or incomplete registry results', () => {
             ),
         /missing, malformed, or failed/,
     );
+});
+
+test('enforces production policy for the independent API artifact', () => {
+    assert.throws(
+        () => checkProductionAudit(full, 'Pruned API'),
+        /Pruned API audit/,
+    );
+    assert.throws(
+        () =>
+            checkProductionAudit({
+                ...production,
+                metadata: { vulnerabilities: {} },
+            }),
+        /malformed/,
+    );
+    assert.equal(
+        checkAuditPolicy(
+            production,
+            production,
+            { devHighAdvisories: [] },
+            '2026-12-11',
+        ).exceptionCount,
+        0,
+    );
+});
+
+test('ties a report to the lockfile present throughout the registry query', () => {
+    const tmp = path.resolve(import.meta.dirname, '../tmp');
+    mkdirSync(tmp, { recursive: true });
+    const directory = mkdtempSync(path.join(tmp, 'audit-policy-'));
+    const lockfile = path.join(directory, 'package-lock.json');
+    try {
+        writeFileSync(lockfile, '{}');
+        const evidence = auditLockfile(
+            directory,
+            [],
+            'Fixture',
+            () => production,
+        );
+        assert.equal(evidence.report, production);
+        assert.equal(
+            evidence.lockfileSha256,
+            '44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
+        );
+        assert.throws(
+            () =>
+                auditLockfile(directory, [], 'Fixture', () => {
+                    writeFileSync(lockfile, '{"lockfileVersion":3}');
+                    return production;
+                }),
+            /changed during audit/,
+        );
+    } finally {
+        rmSync(directory, { recursive: true });
+    }
 });

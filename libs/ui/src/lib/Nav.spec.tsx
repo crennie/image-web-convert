@@ -19,20 +19,20 @@ describe('Nav', () => {
 
     it('renders a home link with logo and title', () => {
         renderNav();
-        const homeLink = screen.getByRole('link', { name: /Home/i });
+        const homeLink = screen.getByRole('link', {
+            name: 'Image Web Converter home',
+        });
         expect(homeLink).toBeInTheDocument();
         expect(homeLink).toHaveAttribute('href', '/');
 
-        // Logo image is present with alt text
-        const logo = screen.getByAltText(/site logo/i);
-        expect(logo).toBeInTheDocument();
+        expect(homeLink.querySelector('img')).toHaveAttribute('alt', '');
     });
 
     it('applies the expected base navbar classes', () => {
         renderNav();
         const nav = screen.getByRole('navigation');
         // spot-check a few critical classes
-        expect(nav.className).toMatch(/fixed/);
+        expect(nav.className).toMatch(/sticky/);
         expect(nav.className).toMatch(/top-0/);
         expect(nav.className).toMatch(/w-full/);
     });

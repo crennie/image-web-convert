@@ -1,13 +1,18 @@
 // Test-only executable. All HTTP/storage/encoding behavior is production code;
 // IPC gates only when an encoder invocation may proceed. Never shipped by api:build.
+import path from 'node:path';
 // eslint-disable-next-line @nx/enforce-module-boundaries
 import { createApp } from '../../../api/src/app';
 // eslint-disable-next-line @nx/enforce-module-boundaries
 import { createConversionRuntime } from '../../../api/src/services/conversion-runtime.service';
 // eslint-disable-next-line @nx/enforce-module-boundaries
-import { processImageToMimeType } from '../../../api/src/services/image.service';
+import { runImageWorker } from '../../../api/src/services/image-worker.service';
 // eslint-disable-next-line @nx/enforce-module-boundaries
 import { recoverConversionRequestStaging } from '../../../api/src/controllers/conversion-upload.http';
+// eslint-disable-next-line @nx/enforce-module-boundaries
+import { ownStorageForProcess } from '../../../api/src/services/storage-ownership';
+// eslint-disable-next-line @nx/enforce-module-boundaries
+import { UPLOAD_DIR } from '../../../api/src/services/storage.paths';
 
 let calls = 0;
 let gate: { at: number; release(): void; wait: Promise<void> } | undefined;
@@ -29,17 +34,22 @@ process.on(
     },
 );
 const runtime = createConversionRuntime({
-    convert: async (input) => {
+    convert: async (input, destination) => {
         calls++;
         if (gate?.at === calls) {
             process.send?.({ event: 'held' });
             await gate.wait;
         }
-        return processImageToMimeType(input);
+        return runImageWorker(
+            input,
+            path.resolve('apps/api/dist/image-worker.js'),
+            destination,
+        );
     },
 });
 const incoming = process.env.UPLOAD_TMP_DIR;
 if (!incoming) throw new Error('Test upload directory is required');
+await ownStorageForProcess(UPLOAD_DIR);
 await recoverConversionRequestStaging(incoming);
 await runtime.start();
 const app = await createApp({ conversions: runtime });

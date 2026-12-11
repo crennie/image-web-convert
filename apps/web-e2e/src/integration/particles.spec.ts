@@ -31,11 +31,15 @@ test('background moves, pauses, and respects a live reduced-motion preference', 
     ).toHaveCount(0);
     const restarted = await snapshot();
     await expect.poll(snapshot).not.toBe(restarted);
+    // Decorative motion settles on its own even when motion is permitted.
+    await expect.poll(isStill, { timeout: 7_000 }).toBe(true);
 });
 
 test('brand assets load at header and favicon sizes', async ({ page }) => {
     await page.goto('/');
-    const logo = page.getByAltText('Site logo');
+    const logo = page
+        .getByRole('link', { name: 'Image Web Converter home' })
+        .locator('img');
     await expect(logo).toHaveAttribute('src', '/logo.svg');
     await expect(logo).toHaveCSS('width', '40px');
     await expect(logo).toHaveCSS('height', '40px');

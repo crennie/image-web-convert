@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
     Button,
     FILE_UPLOAD_CONFIG,
@@ -8,6 +8,7 @@ import {
 } from '@image-web-convert/ui';
 import type { OutputMimeType } from '@image-web-convert/schemas';
 import { ErrorBoundary } from 'react-error-boundary';
+import { FaSpinner } from 'react-icons/fa';
 import { ConversionErrorBoundary } from './ConversionErrorBoundary';
 import { useConversionOperation } from '../hooks/useConversionOperation';
 import { BatchNavigationGuard } from './BatchNavigationGuard';
@@ -15,7 +16,13 @@ import { isTerminal } from '../conversionViewModel';
 import { ConversionSelection } from './ConversionSelection';
 import { ConversionOperationStatus } from './ConversionOperationStatus';
 
-function ConversionBatch({ onNewBatch }: { onNewBatch: () => void }) {
+function ConversionBatch({
+    freshBatch,
+    onNewBatch,
+}: {
+    freshBatch: boolean;
+    onNewBatch: () => void;
+}) {
     const workflow = useConversionOperation();
     const { state } = workflow;
     const selection = useFileItems({
@@ -26,10 +33,21 @@ function ConversionBatch({ onNewBatch }: { onNewBatch: () => void }) {
         },
     });
     const [mime, setMime] = useState<OutputMimeType>('image/webp');
+    const heading = useRef<HTMLHeadingElement>(null);
+    const awaitingOperation = state.submitted && !state.operation;
+    useEffect(() => {
+        // The submit control disappears. Keep focus with the batch unless the
+        // user has already moved to another control while creation was pending.
+        if (state.submitted && document.activeElement === document.body)
+            heading.current?.focus();
+    }, [state.submitted, awaitingOperation]);
     return (
-        <div className="my-6 flex flex-col gap-4">
+        <div
+            className={`my-6 flex flex-col gap-4 ${awaitingOperation ? 'surface-panel' : ''}`}
+        >
             {!state.submitted && (
                 <ConversionSelection
+                    focusHeading={freshBatch}
                     items={selection.items}
                     errors={selection.selectionErrors}
                     onDismissError={selection.dismissError}
@@ -42,10 +60,27 @@ function ConversionBatch({ onNewBatch }: { onNewBatch: () => void }) {
                     onSubmit={() => void workflow.submit(selection.items, mime)}
                 />
             )}
-            {state.submitted && !state.operation && (
-                <BatchNavigationGuard active onLeave={workflow.leave} />
+            {awaitingOperation && (
+                <>
+                    <h1
+                        ref={heading}
+                        tabIndex={-1}
+                        className="text-2xl font-bold"
+                    >
+                        Image conversion
+                    </h1>
+                    <BatchNavigationGuard active onLeave={workflow.leave} />
+                </>
             )}
-            {state.creating && <p role="status">Creating conversion batch…</p>}
+            {awaitingOperation && state.creating && (
+                <p role="status" className="flex items-center gap-2">
+                    <FaSpinner
+                        aria-hidden="true"
+                        className="size-4 text-primary motion-safe:animate-spin"
+                    />
+                    Creating conversion batch…
+                </p>
+            )}
             {Object.entries(state.errors).map(
                 ([category, message]) =>
                     message && (
@@ -58,6 +93,7 @@ function ConversionBatch({ onNewBatch }: { onNewBatch: () => void }) {
                 !state.errors.access &&
                 !state.creationRejected && (
                     <Button
+                        className="self-start"
                         disabled={!state.connected || state.creating}
                         onClick={() =>
                             void workflow.submit(selection.items, mime)
@@ -69,6 +105,7 @@ function ConversionBatch({ onNewBatch }: { onNewBatch: () => void }) {
             {state.operation && (
                 <ConversionOperationStatus
                     {...state}
+                    headingRef={heading}
                     onLeave={workflow.leave}
                     operation={state.operation}
                     localFiles={selection.items}
@@ -116,6 +153,7 @@ export default function ConversionOperationPanel() {
             >
                 <SessionProvider>
                     <ConversionBatch
+                        freshBatch={batch > 0}
                         onNewBatch={() => setBatch((value) => value + 1)}
                     />
                 </SessionProvider>

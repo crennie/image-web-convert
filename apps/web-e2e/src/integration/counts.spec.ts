@@ -452,9 +452,12 @@ test('successful long list keeps ZIP reachable on a narrow viewport', async ({
     ).toBe(true);
     await files.click();
     await expect(last).toBeVisible();
-    await last.scrollIntoViewIfNeeded();
     await expect
-        .poll(() => page.evaluate(() => window.scrollY))
+        .poll(async () => {
+            // WebKit can scroll the clipped list while it is still expanding.
+            await last.scrollIntoViewIfNeeded();
+            return page.evaluate(() => window.scrollY);
+        })
         .toBeGreaterThan(0);
     await files.click();
     await page.mouse.wheel(0, 600);

@@ -21,7 +21,7 @@ import {
     ParentBasedSampler,
     TraceIdRatioBasedSampler,
     type Sampler,
-} from '@opentelemetry/sdk-trace-base';
+} from '@opentelemetry/sdk-trace';
 import { loadObservabilityConfig, type ObservabilityConfig } from './config.js';
 
 /**

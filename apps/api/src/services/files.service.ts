@@ -1,5 +1,5 @@
 import path from 'node:path';
-import fs from 'node:fs';
+import fs from 'node:fs/promises';
 import { ZipArchive } from 'archiver';
 import type { Writable } from 'node:stream';
 import { pathForStored } from './storage.paths';
@@ -31,12 +31,15 @@ export async function resolveFilesByIds(
     sid: string,
     ids: string[],
     metadataReader: (sid: string, id: string) => Promise<ApiUploadMeta | null>,
+    signal?: AbortSignal,
 ): Promise<ResolvedFilesResponse> {
     const found: ResolvedDownload[] = [];
     const missing: string[] = [];
 
     for (const id of ids) {
+        signal?.throwIfAborted();
         const rawMeta = await metadataReader(sid, id);
+        signal?.throwIfAborted();
         if (!rawMeta) {
             missing.push(id);
             continue;
@@ -47,7 +50,7 @@ export async function resolveFilesByIds(
             pathForStored(sid, meta.output.storedName),
         );
         try {
-            const stat = fs.lstatSync(absPath);
+            const stat = await fs.lstat(absPath);
             if (!stat.isFile())
                 throw new ConversionStorageError('Invalid output file');
         } catch (error) {
@@ -114,8 +117,12 @@ export const MAX_ACTIVE_ARCHIVES = 2;
 export const ARCHIVE_TIMEOUT_MS = 30_000;
 let activeArchives = 0;
 
+export function archiveSlotAvailable(): boolean {
+    return activeArchives < MAX_ACTIVE_ARCHIVES;
+}
+
 export function acquireArchiveSlot(): (() => void) | null {
-    if (activeArchives >= MAX_ACTIVE_ARCHIVES) return null;
+    if (!archiveSlotAvailable()) return null;
     activeArchives++;
     let released = false;
     return () => {
@@ -136,6 +143,7 @@ export function archiveDownloadHeaders(zipName: string) {
 export async function writeZip(
     output: Writable,
     entries: ResolvedDownload[],
+    signal?: AbortSignal,
 ): Promise<void> {
     // Parallel stat callbacks can otherwise enqueue entries out of input order.
     const archive = new ZipArchive({ statConcurrency: 1, zlib: { level: 9 } });
@@ -143,13 +151,17 @@ export async function writeZip(
         let settled = false;
         let outputFinished = false;
         let finalized = false;
-        const deadline = setTimeout(
-            () => fail(new ArchiveLimitError('Archive stream timed out')),
-            ARCHIVE_TIMEOUT_MS,
-        );
-        deadline.unref();
+        const onAbort = () => fail(signal?.reason);
+        const deadline = signal
+            ? undefined
+            : setTimeout(
+                  () => fail(new ArchiveLimitError('Archive stream timed out')),
+                  ARCHIVE_TIMEOUT_MS,
+              );
+        deadline?.unref();
         const cleanup = () => {
             clearTimeout(deadline);
+            signal?.removeEventListener('abort', onAbort);
             output.off('finish', onFinish);
             output.off('close', onClose);
             output.off('error', fail);
@@ -180,6 +192,7 @@ export async function writeZip(
         const onClose = () => {
             if (!outputFinished) fail(new ArchiveClientAbortError());
         };
+        signal?.addEventListener('abort', onAbort, { once: true });
         output.once('finish', onFinish);
         output.once('close', onClose);
         output.once('error', fail);
@@ -187,6 +200,10 @@ export async function writeZip(
         // A file disappearing after resolution must not silently yield a
         // successful ZIP with missing entries.
         archive.once('warning', fail);
+        if (signal?.aborted) {
+            onAbort();
+            return;
+        }
         if (output.destroyed) {
             fail(new ArchiveClientAbortError());
             return;
@@ -194,7 +211,13 @@ export async function writeZip(
         try {
             archive.pipe(output);
             for (const entry of entries) {
-                archive.file(entry.absPath, { name: entry.archiveName });
+                const options = {
+                    name: entry.archiveName,
+                    store:
+                        entry.contentType === 'image/jpeg' ||
+                        entry.contentType === 'image/webp',
+                };
+                archive.file(entry.absPath, options);
             }
             // Observe finalization immediately, but do not wait for it before
             // handling output errors/aborts (it may never settle after abort).

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import fs from 'node:fs/promises';
 import { claimSessionWork } from './session-work.service';
 import { readSessionInfo } from './sessions.service';
 import { isDeepStrictEqual } from 'node:util';
@@ -20,6 +21,7 @@ import {
     createConversionStorage,
     ConversionStorageError,
     isStorageIoFailure,
+    type UploadSource,
 } from './conversion-storage.service';
 import {
     createSessionRetention,
@@ -28,11 +30,13 @@ import {
 import type { StoredConversion } from './conversion-storage.schema';
 import { conversionStoragePaths, UPLOAD_DIR } from './storage.paths';
 import { DEFAULT_IMG_OPTS } from './image.config';
-import {
-    processImageToMimeType,
-    type ProcessInput,
-    type ProcessOutput,
+import type {
+    OutputDestination,
+    ProcessInput,
+    ProcessOutput,
+    StagedProcessOutput,
 } from './image.service';
+import { runImageWorker } from './image-worker.service';
 import {
     createConversionOperation,
     sanitizeConversionFileName,
@@ -65,7 +69,10 @@ export function createConversionRuntime(
         config?: ConversionRuntimeConfig;
         imageLimits?: SessionImageConfig;
         clock?: ConversionRuntimeClock;
-        convert?: (input: ProcessInput) => Promise<ProcessOutput>;
+        convert?: (
+            input: ProcessInput,
+            destination: OutputDestination,
+        ) => Promise<ProcessOutput | StagedProcessOutput>;
         onError?: (error: unknown, sessionId?: string) => void;
         onFault?: (error: unknown) => void;
     } = {},
@@ -78,16 +85,24 @@ export function createConversionRuntime(
         options.store ??
         createConversionStorage({ root, now: () => clock.now() });
     const retention = createSessionRetention(root, () => clock.now());
-    const convert = options.convert ?? processImageToMimeType;
+    const convert =
+        options.convert ??
+        ((input, destination) => runImageWorker(input, undefined, destination));
     const report =
         options.onError ??
         ((error) =>
             console.error('Conversion runtime error', safeErrorSummary(error)));
     const blockedSessions = new Set<string>();
     const invalidSessions = new Set<string>();
+    // Scheduling and admission re-read these candidates from disk. The periodic
+    // sweep rebuilds membership from persisted operations, including lost wakes.
+    const activeSessions = new Set<string>();
+    const prunedStops = new Set<string>();
     const leases = new Map<string, number>();
     const deleting = new Set<string>();
     const uploads = new Set<string>();
+    const reservations = new Map<string | symbol, bigint>();
+    let reservationVersion = 0;
     const drainListeners = new Set<() => void>();
     let started = false;
     let initializing = false;
@@ -185,23 +200,18 @@ export function createConversionRuntime(
         };
     }
 
-    async function records(): Promise<StoredConversion[]> {
+    async function records(
+        sessions: Iterable<string>,
+    ): Promise<StoredConversion[]> {
         const results: StoredConversion[] = [];
-        let sessions: string[];
-        try {
-            sessions = await store.listSessions();
-        } catch (error) {
-            const failure = new ConversionStorageError(
-                'Unable to discover conversion sessions',
-                error,
-            );
-            halt(failure);
-            throw failure;
-        }
         for (const sid of sessions) {
             if (blockedSessions.has(sid) || deleting.has(sid)) continue;
             try {
-                results.push(await store.read(sid));
+                const record = await store.read(sid);
+                if (isConversionTerminal(record.operation))
+                    activeSessions.delete(sid);
+                else activeSessions.add(sid);
+                results.push(record);
             } catch (error) {
                 if (
                     error instanceof ConversionTransitionError &&
@@ -212,6 +222,7 @@ export function createConversionRuntime(
                     halt(error, sid);
                     throw error;
                 }
+                activeSessions.delete(sid);
                 blockedSessions.add(sid);
                 report(error, sid);
             }
@@ -244,11 +255,55 @@ export function createConversionRuntime(
         );
     }
 
+    async function reserveStorage(
+        key: string | symbol,
+        bytes: bigint,
+        assertActive: () => void,
+    ) {
+        // A claim can be released after its bytes hit disk while statfs is in
+        // flight. Resample whenever our view of outstanding claims changed.
+        let version: number;
+        let available: bigint;
+        do {
+            assertActive();
+            version = reservationVersion;
+            const disk = await fs
+                .statfs(root, { bigint: true })
+                .catch((cause) => {
+                    const error = new ConversionStorageError(
+                        'Unable to inspect storage capacity',
+                        cause,
+                    );
+                    halt(error);
+                    throw error;
+                });
+            assertActive();
+            available = disk.bavail * disk.bsize;
+        } while (version !== reservationVersion);
+        // No await between checking other live reservations and claiming this one.
+        let required = bytes + BigInt(config.minFreeBytes);
+        for (const [other, reserved] of reservations)
+            if (other !== key) required += reserved;
+        if (available < required)
+            throw new ConversionTransitionError(
+                'conversion_capacity_exceeded',
+                'Insufficient free storage',
+            );
+        reservations.set(key, bytes);
+        reservationVersion++;
+    }
+
+    function releaseStorage(key: string | symbol) {
+        if (reservations.delete(key)) reservationVersion++;
+    }
+
     async function processFile(record: StoredConversion, fileId: string) {
         const { sessionId: sid, id: oid } = record.operation;
         const release = acquireSessionUse(sid);
         let timer: Timer | undefined;
         let deadlineWrite: Promise<unknown> | undefined;
+        const reservation = Symbol('converted output');
+        let staged: StagedProcessOutput | undefined;
         try {
             const claimed = await store.update(sid, oid, (operation) => {
                 assertAccepting();
@@ -261,8 +316,10 @@ export function createConversionRuntime(
                 beganAt + config.fileTimeoutMs,
                 expiresAt,
             );
+            const encoder = new AbortController();
             const requestDeadline = () => {
                 if (!deadlineWrite) {
+                    encoder.abort();
                     const reason =
                         clock.now().getTime() >= expiresAt
                             ? 'session_expired'
@@ -276,46 +333,82 @@ export function createConversionRuntime(
                 requestDeadline,
                 Math.max(0, deadline - clock.now().getTime()),
             );
-            let result: ProcessOutput | undefined;
+            // Atomic publication also creates an updated snapshot, receipt and
+            // metadata while the input, stage and old snapshot still exist.
+            const commitHeadroom =
+                Buffer.byteLength(JSON.stringify(claimed, null, 2)) + 64 * 1024;
+            const destination: OutputDestination = {
+                stage: conversionStoragePaths(sid, root).staged(secureId()),
+                reserve: (bytes) =>
+                    reserveStorage(
+                        reservation,
+                        BigInt(bytes + commitHeadroom),
+                        () => encoder.signal.throwIfAborted(),
+                    ),
+            };
+            let result: ProcessOutput | StagedProcessOutput | undefined;
             let error: ConversionFileError | undefined;
             try {
-                result = await convert({
-                    inputPath: conversionStoragePaths(sid, root).input(fileId),
-                    outputMime: claimed.operation.options.outputMime,
-                    options: {
-                        ...claimed.operation.processingOptions,
-                        limitInputPixels: Math.min(
-                            claimed.operation.processingOptions
-                                .limitInputPixels,
-                            config.maxInputPixels,
+                const converted = await convert(
+                    {
+                        signal: encoder.signal,
+                        inputPath: conversionStoragePaths(sid, root).input(
+                            fileId,
                         ),
-                        maxDimension:
-                            claimed.operation.processingOptions.maxDimension > 0
-                                ? Math.min(
-                                      claimed.operation.processingOptions
-                                          .maxDimension,
-                                      config.maxDimension,
-                                  )
-                                : config.maxDimension,
+                        outputMime: claimed.operation.options.outputMime,
+                        options: {
+                            ...claimed.operation.processingOptions,
+                            limitInputPixels: Math.min(
+                                claimed.operation.processingOptions
+                                    .limitInputPixels,
+                                config.maxInputPixels,
+                            ),
+                            maxDimension:
+                                claimed.operation.processingOptions
+                                    .maxDimension > 0
+                                    ? Math.min(
+                                          claimed.operation.processingOptions
+                                              .maxDimension,
+                                          config.maxDimension,
+                                      )
+                                    : config.maxDimension,
+                        },
+                        timeoutSeconds: Math.max(
+                            1,
+                            Math.min(
+                                3600,
+                                Math.ceil((deadline - beganAt) / 1000),
+                            ),
+                        ),
                     },
-                    timeoutSeconds: Math.max(
-                        1,
-                        Math.min(3600, Math.ceil((deadline - beganAt) / 1000)),
-                    ),
-                });
-            } catch (cause) {
-                error = {
-                    type: 'conversion_failed',
-                    message:
-                        cause instanceof Error
-                            ? cause.message
-                            : 'Image conversion failed',
-                };
+                    destination,
+                );
+                if ('stage' in converted) {
+                    if (converted.stage !== destination.stage)
+                        throw new ConversionStorageError(
+                            'Unexpected converted output staging path',
+                        );
+                    staged = converted;
+                } else await destination.reserve(converted.buffer.length);
+                result = converted;
+            } catch (failure) {
+                if (failure instanceof ConversionStorageError) throw failure;
+                error =
+                    failure instanceof ConversionTransitionError &&
+                    failure.type === 'conversion_capacity_exceeded'
+                        ? {
+                              type: 'storage_error',
+                              message:
+                                  'Insufficient storage for converted output',
+                          }
+                        : {
+                              type: 'conversion_failed',
+                              message: 'Image conversion failed',
+                          };
             }
             clock.clearTimeout(timer);
             timer = undefined;
-            // Synchronous HEIC work can delay timer callbacks; always check time
-            // after settlement before publishing any result.
+            // A result and the deadline can become ready in the same turn.
             if (clock.now().getTime() >= deadline) requestDeadline();
             await deadlineWrite;
             if (fault) return; // Leave state/input for recovery, never guess a commit.
@@ -340,6 +433,18 @@ export function createConversionRuntime(
                 return;
             halt(error, sid);
         } finally {
+            if (staged) {
+                await fs.rm(staged.stage, { force: true }).catch((cause) => {
+                    halt(
+                        new ConversionStorageError(
+                            'Unable to clean staged output',
+                            cause,
+                        ),
+                        sid,
+                    );
+                });
+            }
+            releaseStorage(reservation);
             if (timer) clock.clearTimeout(timer);
             active = null;
             release();
@@ -348,7 +453,7 @@ export function createConversionRuntime(
 
     async function drain() {
         while (accepting && !fault) {
-            const ready = (await records())
+            const ready = (await records([...activeSessions]))
                 .filter(canProcess)
                 .sort(
                     (a, b) =>
@@ -400,7 +505,12 @@ export function createConversionRuntime(
         if (maintenance) return maintenance;
         if (!started || closing || fault) return Promise.resolve();
         maintenance = (async () => {
-            for (const record of await records()) {
+            const candidates = await retention.candidates();
+            const operations = await records(candidates);
+            const operationSessions = new Set(
+                operations.map(({ operation }) => operation.sessionId),
+            );
+            for (const record of operations) {
                 if (closing || fault) break;
                 const operation = record.operation;
                 const sid = operation.sessionId;
@@ -417,17 +527,30 @@ export function createConversionRuntime(
                     if (!leases.has(sid)) {
                         deleting.add(sid);
                         try {
-                            await store.deleteExpired(sid);
+                            if (await store.deleteExpired(sid)) {
+                                activeSessions.delete(sid);
+                                prunedStops.delete(sid);
+                            }
                         } finally {
                             deleting.delete(sid);
                         }
                     }
-                } else {
-                    await store.pruneSettledInputs(sid);
+                } else if (
+                    operation.stopReason &&
+                    !prunedStops.has(sid) &&
+                    operation.files.some(
+                        (file) =>
+                            file.status === 'cancelled' &&
+                            record.inputs[file.id],
+                    )
+                ) {
+                    // Publishing a result already removes its input. A stop can
+                    // also cancel accepted siblings before their encoder starts.
+                    if (await store.pruneSettledInputs(sid))
+                        prunedStops.add(sid);
                 }
             }
-            const operationSessions = new Set(await store.listSessions());
-            for (const sid of await retention.candidates()) {
+            for (const sid of candidates) {
                 if (closing || fault) break;
                 if (
                     operationSessions.has(sid) ||
@@ -453,7 +576,7 @@ export function createConversionRuntime(
                     } else throw error;
                 }
             }
-            wake();
+            if (operations.some(canProcess)) wake();
         })()
             .catch((error) => halt(error))
             .finally(() => {
@@ -500,7 +623,6 @@ export function createConversionRuntime(
                 await sweep();
                 if (fault) throw fault;
                 armMaintenance();
-                wake();
             } catch (error) {
                 halt(error);
                 accepting = false;
@@ -568,7 +690,11 @@ export function createConversionRuntime(
                     'Invalid conversion manifest or options',
                 );
             const intent = parsed.data;
-            const existing = await records();
+            const existing = await records(new Set([...activeSessions, sid]));
+            if (blockedSessions.has(sid))
+                throw new ConversionStorageError(
+                    'Session requires storage recovery',
+                );
             const prior = existing.find(
                 (record) => record.operation.sessionId === session.id,
             );
@@ -627,12 +753,15 @@ export function createConversionRuntime(
                     maxDimension: config.maxDimension,
                 },
             });
-            return await durableMutation(sid, () => store.create(operation));
+            const created = await durableMutation(sid, () =>
+                store.create(operation),
+            );
+            activeSessions.add(sid);
+            return created;
         } finally {
             releaseClaim?.();
             unlock();
             release();
-            wake();
         }
     }
 
@@ -640,23 +769,24 @@ export function createConversionRuntime(
         sid: string,
         oid: string,
         fileId: string,
-        tempPath: string,
+        source: UploadSource,
         assertRequestActive?: () => void,
     ) {
         const release = acquireSessionUse(sid);
         try {
-            return await durableMutation(sid, () =>
+            const accepted = await durableMutation(sid, () =>
                 store.acceptUpload(
                     sid,
                     oid,
                     fileId,
-                    tempPath,
+                    source,
                     assertRequestActive,
                 ),
             );
+            if (canProcess(accepted)) wake();
+            return accepted;
         } finally {
             release();
-            wake();
         }
     }
 
@@ -668,7 +798,7 @@ export function createConversionRuntime(
     ) {
         const release = acquireSessionUse(sid);
         try {
-            return await durableMutation(sid, () =>
+            const rejected = await durableMutation(sid, () =>
                 store.update(sid, oid, (operation) =>
                     rejectConversionUpload(
                         operation,
@@ -678,9 +808,10 @@ export function createConversionRuntime(
                     ),
                 ),
             );
+            if (canProcess(rejected)) wake();
+            return rejected;
         } finally {
             release();
-            wake();
         }
     }
 
@@ -692,7 +823,6 @@ export function createConversionRuntime(
             );
         } finally {
             release();
-            wake();
         }
     }
 
@@ -723,7 +853,7 @@ export function createConversionRuntime(
             );
         if (uploads.size >= config.maxUploads)
             throw new ConversionTransitionError(
-                'conversion_capacity_exceeded',
+                'upload_slots_full',
                 'Too many active uploads',
             );
         const releaseUse = acquireSessionUse(sid);
@@ -760,27 +890,31 @@ export function createConversionRuntime(
             if (idle) clock.clearTimeout(idle);
             idle = clock.setTimeout(() => expire('idle'), config.uploadIdleMs);
         };
+        const assertActive = () => {
+            checkDeadline();
+            if (
+                released ||
+                timedOut ||
+                clock.now().getTime() >= new Date(expiresAt).getTime()
+            )
+                throw new ConversionTransitionError(
+                    'upload_error',
+                    'Upload expired or timed out',
+                );
+        };
         touch();
         return {
             touch,
-            assertActive() {
-                checkDeadline();
-                if (
-                    released ||
-                    timedOut ||
-                    clock.now().getTime() >= new Date(expiresAt).getTime()
-                )
-                    throw new ConversionTransitionError(
-                        'upload_error',
-                        'Upload expired or timed out',
-                    );
-            },
+            assertActive,
+            reserveStorage: (maxStagedBytes: bigint) =>
+                reserveStorage(key, maxStagedBytes, assertActive),
             release() {
                 if (released) return;
                 released = true;
                 clock.clearTimeout(total);
                 clock.clearTimeout(idle);
                 uploads.delete(key);
+                releaseStorage(key);
                 releaseUse();
             },
         };

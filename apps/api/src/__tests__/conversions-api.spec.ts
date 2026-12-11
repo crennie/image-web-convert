@@ -175,6 +175,9 @@ function cancel(session: Session, op: ApiConversionOperation) {
         headers: headers(session),
     });
 }
+function stagedUploads(session: Session) {
+    return fs.readdir(path.join(root, session.sid, '.conversion-staging'));
+}
 async function eventually(test: () => boolean | Promise<boolean>) {
     await vi.waitFor(async () => expect(await test()).toBe(true), {
         timeout: 10_000,
@@ -246,7 +249,7 @@ it('accepts uploads without waiting for conversion, starts only after the last s
         (await upload(session, op, 0, Buffer.from('replacement'))).status,
     ).toBe(200);
     expect(convert).toHaveBeenCalledTimes(2);
-    expect(await fs.readdir(temp)).toEqual([]);
+    expect(await stagedUploads(session)).toEqual([]);
 });
 
 it('serializes simultaneous final uploads and preserves one conversion per slot', async () => {
@@ -291,7 +294,7 @@ it('authenticates and validates operation/file association before receiving byte
             })
         ).status,
     ).toBe(404);
-    expect(await fs.readdir(temp).catch(() => [])).toEqual([]);
+    expect(await stagedUploads(session)).toEqual([]);
 });
 
 it('preserves completed downloads and ZIP members during processing and cancellation', async () => {
@@ -458,7 +461,7 @@ it('keeps malformed multipart retryable and removes request staging', async () =
     expect(response.status).toBe(400);
     expect((await status(session, op)).files[0].status).toBe('awaiting_upload');
     expect((await upload(session, op)).status).toBe(200);
-    await eventually(async () => (await fs.readdir(temp)).length === 0);
+    await eventually(async () => (await stagedUploads(session)).length === 0);
 });
 
 it('rejects duplicate slot and excess transport admission before parsing, and cleans disconnected uploads', async () => {
@@ -466,12 +469,12 @@ it('rejects duplicate slot and excess transport admission before parsing, and cl
     const op = await operation(session, 3);
     const first = partial(session, op);
     const second = partial(session, op, 1);
-    await eventually(async () => (await fs.readdir(temp)).length === 2);
+    await eventually(async () => (await stagedUploads(session)).length === 2);
     expect((await upload(session, op)).status).toBe(409);
     expect((await upload(session, op, 2)).status).toBe(503);
     first.destroy();
     second.destroy();
-    await eventually(async () => (await fs.readdir(temp)).length === 0);
+    await eventually(async () => (await stagedUploads(session)).length === 0);
     expect(
         (await status(session, op)).files.every(
             (file) => file.status === 'awaiting_upload',
@@ -487,17 +490,37 @@ it('aborts idle uploads and permits a clean retry', async () => {
     const session = await createSession();
     const op = await operation(session, 1);
     partial(session, op);
-    await eventually(async () => (await fs.readdir(temp)).length === 1);
-    await eventually(async () => (await fs.readdir(temp)).length === 0);
+    await eventually(async () => (await stagedUploads(session)).length === 1);
+    await eventually(async () => (await stagedUploads(session)).length === 0);
     runtimeConfig.uploadIdleMs = 10_000;
     expect((await upload(session, op)).status).toBe(200);
+});
+
+it('returns an explicit retry delay for a full upload slot and permits the waiting session to continue', async () => {
+    runtimeConfig.maxUploads = 1;
+    const first = await createSession();
+    const waiting = await createSession();
+    const firstOp = await operation(first, 1);
+    const waitingOp = await operation(waiting, 1);
+    const held = partial(first, firstOp);
+    await eventually(async () => (await stagedUploads(first)).length === 1);
+    const busy = await upload(waiting, waitingOp);
+    expect(busy.status).toBe(503);
+    expect(busy.headers.get('retry-after')).toBe('1');
+    expect(await busy.json()).toMatchObject({ type: 'upload_slots_full' });
+    expect((await status(waiting, waitingOp)).files[0].status).toBe(
+        'awaiting_upload',
+    );
+    held.destroy();
+    await eventually(async () => (await stagedUploads(first)).length === 0);
+    expect((await upload(waiting, waitingOp)).status).toBe(200);
 });
 
 it('rejects acceptance when cancellation wins during byte transfer', async () => {
     const session = await createSession();
     const op = await operation(session, 1);
     const request = partial(session, op);
-    await eventually(async () => (await fs.readdir(temp)).length === 1);
+    await eventually(async () => (await stagedUploads(session)).length === 1);
     expect((await cancel(session, op)).status).toBe(200);
     const code = new Promise<number | undefined>((resolve) =>
         request.once('response', (response) => resolve(response.statusCode)),
@@ -601,8 +624,12 @@ it('applies the total upload deadline even while bytes keep arriving', async () 
         if (!request.destroyed) request.write('a');
     }, 50);
     try {
-        await eventually(async () => (await fs.readdir(temp)).length === 1);
-        await eventually(async () => (await fs.readdir(temp)).length === 0);
+        await eventually(
+            async () => (await stagedUploads(session)).length === 1,
+        );
+        await eventually(
+            async () => (await stagedUploads(session)).length === 0,
+        );
         await eventually(
             () => request.socket?.destroyed === true || request.destroyed,
         );
@@ -675,7 +702,7 @@ it('bounds multipart framing before parsing and leaves oversized transport retry
     );
     if (response) expect(response.status).toBe(413);
     expect((await status(session, op)).files[0].status).toBe('awaiting_upload');
-    await eventually(async () => (await fs.readdir(temp)).length === 0);
+    await eventually(async () => (await stagedUploads(session)).length === 0);
     expect((await upload(session, op)).status).toBe(200);
 });
 

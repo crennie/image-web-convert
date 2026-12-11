@@ -1,7 +1,6 @@
 import { Router } from 'express';
 import { createSession } from '../controllers/sessions.controller';
-import rateLimit from 'express-rate-limit';
-import { loadEnv } from '../env';
+import { rateLimit } from 'express-rate-limit';
 
 export default function createSessionsRouter(): Router {
     const router = Router();

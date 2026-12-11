@@ -231,11 +231,18 @@ it('keeps preview URLs stable and creates a fresh session only on a deliberate n
     rerender(ui);
     expect(URL.createObjectURL).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole('button', { name: 'Start conversion' }));
-    fireEvent.click(await screen.findByRole('button', { name: /Files/ }));
+    const files = await screen.findByRole('button', { name: /Files/ });
+    expect(
+        screen.getByRole('heading', { name: 'Image conversion' }),
+    ).toHaveFocus();
+    fireEvent.click(files);
     await screen.findByRole('button', { name: 'Download a.webp' });
     expect(sessions).toBe(1);
     fireEvent.click(screen.getByRole('button', { name: 'Start new batch' }));
     fireEvent.click(screen.getByRole('button', { name: 'Leave results' }));
+    expect(
+        screen.getByRole('heading', { name: 'Convert images' }),
+    ).toHaveFocus();
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:preview');
     choose();
     fireEvent.click(screen.getByRole('button', { name: 'Start conversion' }));

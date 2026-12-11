@@ -1,13 +1,12 @@
 # System Context
 
-**Scope:** Image Web Convert as one system. The browser and API shown in lower-level views are inside this boundary.
+A person selects images and an output format in their browser, follows each file's progress, and downloads completed results before the session expires. The supported installation serves trusted users behind a private access boundary.
 
 ```mermaid
 flowchart LR
-    person["Person converting images"]
-    system["Image Web Convert<br/>Uploads, converts, and serves images"]
-    person -->|Selects images and format; downloads results| system
-    system -->|Shows upload, processing, and file outcomes| person
+    person["Person converting images"] -->|Selects files and requests conversion| system["Image Web Convert"]
+    system -->|Returns file outcomes and downloads| person
+    system -. Optional telemetry .-> collector["Operator's telemetry collector"]
 ```
 
-The person uses the browser workflow. Conversion, session authorization, storage, and downloads are provided by this system. The current application has no required external service or external datastore. See the [container view](containers.md) for its runtime elements.
+Conversion uses local storage and runs without an external service. The operator can enable OpenTelemetry export. See the [runtime containers](containers.md) and [private self-host guide](../../self-host.md).

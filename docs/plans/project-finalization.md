@@ -234,6 +234,8 @@ Every task is independently reviewable. Dependencies refer to completed tasks; s
 
 ### PF-20 — Public-host readiness decision and gate (PUBLIC, deferred)
 
+December 2026 update. The private API now runs the encoder in a resource-limited child and enforces file deadlines independently of native work. Public exposure still requires an ingress, abuse-control and retention decision and verification on the deployment host. See the [implementation and measurements](../reviews/performance-and-security.md).
+
 - **Scope/why:** public uploaders change the threat model; choose permitted audience, TLS/ingress topology, abuse/resource budget, decode isolation or format restriction, and retention policy before exposure.
 - **Depends:** PF-02–10, PF-15, PF-19; maintainer decision required.
 - **Acceptance:** documented chosen public model and tested mitigations for anonymous session floods, proxy bypass, ZIP/download concurrency and native/HEIC exhaustion. API is not accidentally directly reachable behind a trusted proxy. Deployment enforces resource/storage bounds and restart policy. No default requirement for user accounts/distributed services.

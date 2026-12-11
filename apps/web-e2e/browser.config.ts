@@ -37,7 +37,19 @@ export function browserConfig(suite: 'e2e' | 'integration', realApi: boolean) {
         },
         projects: [
             { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
-            { name: 'firefox', use: { ...devices['Desktop Firefox'] } },
+            {
+                name: 'firefox',
+                use: {
+                    ...devices['Desktop Firefox'],
+                    launchOptions: {
+                        firefoxUserPrefs: {
+                            // Save WebP and AVIF downloads so the tests can inspect their bytes.
+                            'browser.download.viewableInternally.enabledTypes':
+                                'xml,svg,jxl',
+                        },
+                    },
+                },
+            },
             { name: 'webkit', use: { ...devices['Desktop Safari'] } },
         ],
     });

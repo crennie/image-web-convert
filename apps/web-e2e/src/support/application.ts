@@ -111,8 +111,21 @@ async function startApplication(
             });
             incoming.on('aborted', () => upstream.destroy());
             outgoing.on('close', () => upstream.destroy());
-            if (interruptUpload && incoming.method === 'PUT' && api) {
-                const uploadsDirectory = api.incoming;
+            const sessionId =
+                /^\/api\/sessions\/([A-Za-z0-9_-]+)\/conversions\//.exec(
+                    incoming.url ?? '',
+                )?.[1];
+            if (
+                interruptUpload &&
+                incoming.method === 'PUT' &&
+                api &&
+                sessionId
+            ) {
+                const uploadsDirectory = path.join(
+                    api.storage,
+                    sessionId,
+                    '.conversion-staging',
+                );
                 incoming.once('data', (chunk: Buffer) => {
                     incoming.pause();
                     upstream.write(chunk.subarray(0, 32));

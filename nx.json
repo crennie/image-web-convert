@@ -38,8 +38,7 @@
                 "devTargetName": "dev",
                 "startTargetName": "start",
                 "watchDepsTargetName": "watch-deps",
-                "buildDepsTargetName": "build-deps",
-                "typecheckTargetName": "typecheck"
+                "buildDepsTargetName": "build-deps"
             }
         },
         {

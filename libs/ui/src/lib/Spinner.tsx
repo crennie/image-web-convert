@@ -5,10 +5,7 @@ interface SpinnerProps {
     label?: string;
 }
 
-export function Spinner({
-    className = 'size-6 text-gray-400',
-    label = 'Loading',
-}: SpinnerProps) {
+export function Spinner({ className, label = 'Loading' }: SpinnerProps) {
     return (
         <span
             role="status"
@@ -17,8 +14,8 @@ export function Spinner({
         >
             <span
                 className={cn(
-                    `inline-block shrink-0 rounded-full border-[3px] border-current border-t-transparent motion-safe:animate-spin`,
-                    className || '',
+                    'inline-block size-6 shrink-0 rounded-full border-[3px] border-current border-t-transparent text-muted-foreground motion-safe:animate-spin',
+                    className,
                 )}
             />
             <span className="sr-only">{label}</span>

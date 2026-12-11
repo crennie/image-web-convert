@@ -33,7 +33,6 @@ const EnvSchema = z.object({
     PORT: z.coerce.number().int().positive().default(4201),
 
     BODY_LIMIT_JSON: bodyLimit.default('2mb'),
-    BODY_LIMIT_URLENCODED: bodyLimit.default('2mb'),
     RATE_LIMIT_WINDOW_MS: z.coerce
         .number()
         .int()
@@ -46,6 +45,11 @@ const EnvSchema = z.object({
     // Only these immediate proxy peers may supply X-Forwarded-For.
     TRUSTED_PROXY_IPS: trustedProxyIps,
 
+    CONVERSION_MIN_FREE_BYTES: z.coerce
+        .number()
+        .int()
+        .nonnegative()
+        .default(64 * 1024 * 1024),
     CONVERSION_MAX_OPERATIONS: z.coerce.number().int().positive().default(10),
     CONVERSION_MAX_UPLOADS: z.coerce.number().int().positive().default(4),
     CONVERSION_UPLOAD_IDLE_MS: z.coerce
@@ -145,6 +149,7 @@ export function getConversionRuntimeConfig(
     return {
         maxOperations: env.CONVERSION_MAX_OPERATIONS,
         maxUploads: env.CONVERSION_MAX_UPLOADS,
+        minFreeBytes: env.CONVERSION_MIN_FREE_BYTES,
         uploadIdleMs: env.CONVERSION_UPLOAD_IDLE_MS,
         uploadTotalMs: env.CONVERSION_UPLOAD_TOTAL_MS,
         fileTimeoutMs: env.CONVERSION_FILE_TIMEOUT_MS,

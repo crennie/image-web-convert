@@ -363,7 +363,7 @@ not automatically treated as a release blocker.
 
 **What and background.** Middleware registration and function arity determine
 how Express dispatches errors. An error middleware needs four parameters:
-`(err, req, res, next)`. A function that *returns* that middleware must be
+`(err, req, res, next)`. A function that _returns_ that middleware must be
 called when registered. Async rejection forwarding is another boundary: under
 Express 4, an async handler cannot assume rejected promises enter the error
 chain automatically. Once response headers or body bytes have been sent, a

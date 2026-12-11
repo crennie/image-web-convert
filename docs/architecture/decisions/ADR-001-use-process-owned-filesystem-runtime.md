@@ -13,7 +13,7 @@ Run conversion scheduling inside one persistent API process with exclusive owner
 
 ## Consequences
 
-The design has no separate queue, worker service, or database to operate. FIFO scheduling, claims, and cleanup can coordinate inside one process. A shared storage root cannot safely be served by multiple API processes; horizontal scaling would require a new ownership and coordination design. Native image work has cooperative deadlines rather than hard process isolation.
+The design has no separate queue, worker service, or database to operate. FIFO scheduling, claims, and cleanup can coordinate inside one process. A shared storage root cannot safely be served by multiple API processes; horizontal scaling would require a new ownership and coordination design. The API now delegates native image work to a killable child while retaining scheduler and storage ownership.
 
 ## Alternatives
 

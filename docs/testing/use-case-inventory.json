@@ -9,7 +9,7 @@
     "documentedLimitations": [
         "Reload or a new tab cannot resume a batch because browser credentials are not persisted.",
         "Page-exit cancellation is best effort; conversion continues if it is lost.",
-        "Sharp/native and HEIC work lack hard wall-clock termination.",
+        "The API terminates the encoder child at the file deadline or session expiry.",
         "The current design runs one API process per storage root."
     ],
     "areas": [
@@ -972,7 +972,7 @@
                 {
                     "id": "UC-027",
                     "actor": "API process",
-                    "given": "An encoder exceeds its cooperative deadline",
+                    "given": "An encoder exceeds its file deadline",
                     "when": "The invocation eventually settles",
                     "then": "A late success is discarded, prior output remains, and the worker slot stays owned until settlement.",
                     "sources": [
@@ -1352,10 +1352,10 @@
                         {
                             "evidenceId": "E93",
                             "file": "apps/api/src/__tests__/request-boundary.spec.ts",
-                            "name": "rejects archive saturation before resolving current operation files",
+                            "name": "skips JSON parsing for a full archive budget and resumes validation when it frees",
                             "layer": "In-process API",
                             "environment": "In-process current operation with saturated archive slot",
-                            "asserts": "Current operation ZIP returns 503 before file resolution."
+                            "asserts": "A full archive budget returns 503 before parsing or file lookup. Releasing a slot restores JSON validation."
                         },
                         {
                             "evidenceId": "E94",

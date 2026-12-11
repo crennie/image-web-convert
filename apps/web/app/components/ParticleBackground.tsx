@@ -18,6 +18,7 @@ export function ParticleBackground() {
         let height = 0;
         let frame = 0;
         let lastTime = 0;
+        let remainingMotionMs = 4_000;
         let particles: { x: number; y: number; z: number }[] = [];
         const makeParticle = (z = 1) => ({
             x: (Math.random() - 0.5) * 3.2,
@@ -71,15 +72,17 @@ export function ParticleBackground() {
             context.globalAlpha = 1;
         };
         const animate = (time: number) => {
-            draw(lastTime ? Math.min((time - lastTime) / 1000, 0.05) : 0);
+            const elapsed = lastTime ? time - lastTime : 0;
+            remainingMotionMs -= elapsed;
+            draw(Math.min(elapsed / 1000, 0.05));
             lastTime = time;
-            frame = requestAnimationFrame(animate);
+            if (remainingMotionMs > 0) frame = requestAnimationFrame(animate);
         };
         const sync = () => {
             cancelAnimationFrame(frame);
             lastTime = 0;
             draw(0);
-            if (!motion.matches && !document.hidden) {
+            if (remainingMotionMs > 0 && !motion.matches && !document.hidden) {
                 frame = requestAnimationFrame(animate);
             }
         };

@@ -20,13 +20,21 @@ vi.mock('../services/auth.service', () => ({
 vi.mock('../services/files.service', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../services/files.service')>()),
     resolveFilesByIds: resolved,
+    ARCHIVE_TIMEOUT_MS: 500,
     acquireArchiveSlot,
 }));
 
 let server: Server;
 let base: string;
+let parsedRequests: ReturnType<typeof vi.fn<express.RequestHandler>>;
 
 async function listen(app: express.Express) {
+    if (app.locals.parseConversionJson) {
+        parsedRequests = vi.fn<express.RequestHandler>(
+            app.locals.parseConversionJson,
+        );
+        app.locals.parseConversionJson = parsedRequests;
+    }
     server = createServer(app);
     await new Promise<void>((resolve) =>
         server.listen(0, '127.0.0.1', resolve),
@@ -40,7 +48,6 @@ async function listen(app: express.Express) {
 beforeEach(async () => {
     vi.stubEnv('ENABLE_OTEL', 'false');
     vi.stubEnv('BODY_LIMIT_JSON', '32b');
-    vi.stubEnv('BODY_LIMIT_URLENCODED', '32b');
     vi.stubEnv('RATE_LIMIT_MAX', '1000');
     auth.mockResolvedValue({ valid: true, info: { sealedAt: '2025-01-01' } });
     readOperation.mockResolvedValue({ operation: { id: 'operation' } });
@@ -61,7 +68,11 @@ afterEach(async () => {
     vi.clearAllMocks();
 });
 
-function post(contentType: string, body: string, path = '/api/sessions') {
+function post(
+    contentType: string,
+    body: string,
+    path = '/api/sessions/sid/conversions',
+) {
     return fetch(base + path, {
         method: 'POST',
         headers: { 'Content-Type': contentType },
@@ -83,6 +94,8 @@ it('normalizes malformed and oversized JSON without reflecting input', async () 
     expect(await oversized.json()).toMatchObject({
         error: { code: 'PAYLOAD_TOO_LARGE' },
     });
+    expect(auth).toHaveBeenCalledTimes(2);
+    expect(parsedRequests).toHaveBeenCalledTimes(2);
 });
 
 it('keeps private cache policy on errors and only permits the configured preflight origin', async () => {
@@ -119,16 +132,7 @@ it('keeps private cache policy on errors and only permits the configured preflig
     }
 });
 
-it('applies the configured URL-encoded limit and rejects malformed forms', async () => {
-    const oversized = await post(
-        'application/x-www-form-urlencoded',
-        'ids=123456789012345678901234567890',
-    );
-    expect(oversized.status).toBe(413);
-    expect(await oversized.json()).toMatchObject({
-        error: { code: 'PAYLOAD_TOO_LARGE' },
-    });
-
+it('rejects unsupported command media types before authentication or body parsing', async () => {
     const path = '/api/sessions/sid/files/download';
     for (const body of ['ids[0]=file', 'ids=file&ids=other']) {
         const response = await post(
@@ -151,6 +155,43 @@ it('applies the configured URL-encoded limit and rejects malformed forms', async
         '/api/sessions/sid/conversions',
     );
     expect(manifestType.status).toBe(415);
+    expect(auth).not.toHaveBeenCalled();
+    expect(parsedRequests).not.toHaveBeenCalled();
+});
+
+it('authenticates both JSON commands before consuming their bodies', async () => {
+    auth.mockResolvedValue({
+        valid: false,
+        status: 401,
+        apiError: { type: 'invalid_token' },
+    });
+    for (const path of [
+        '/api/sessions/sid/conversions',
+        '/api/sessions/sid/files/download',
+    ]) {
+        expect((await post('application/json', '{}', path)).status).toBe(401);
+    }
+    expect(auth).toHaveBeenCalledTimes(2);
+    expect(parsedRequests).not.toHaveBeenCalled();
+});
+
+it('keeps probes, status, and multipart uploads outside the JSON parser', async () => {
+    auth.mockResolvedValue({
+        valid: false,
+        status: 401,
+        apiError: { type: 'invalid_token' },
+    });
+    expect((await fetch(base + '/healthz')).status).toBe(200);
+    expect((await fetch(base + '/readyz')).status).toBe(503);
+    const operation = base + '/api/sessions/sid/conversions/op';
+    expect((await fetch(operation)).status).toBe(401);
+    const form = new FormData();
+    form.append('file', new Blob(['file']), 'file.png');
+    expect(
+        (await fetch(operation + '/files/file', { method: 'PUT', body: form }))
+            .status,
+    ).toBe(401);
+    expect(parsedRequests).not.toHaveBeenCalled();
 });
 
 it('keeps merged route parameters distinct from repeated queries and rejects encoded separators', async () => {
@@ -159,7 +200,12 @@ it('keeps merged route parameters distinct from repeated queries and rejects enc
     );
     expect(metadata.status).toBe(200);
     expect(await metadata.json()).toEqual({ id: 'file' });
-    expect(completedOutput).toHaveBeenCalledWith('sid', 'operation', 'file');
+    expect(completedOutput).toHaveBeenCalledWith(
+        'sid',
+        { operation: { id: 'operation' } },
+        'file',
+        expect.any(AbortSignal),
+    );
 
     auth.mockClear();
     completedOutput.mockClear();
@@ -272,14 +318,42 @@ it('holds the request lease until a conversion metadata response settles', async
     );
     const response = fetch(base + '/api/sessions/sid/files/file/meta');
     await vi.waitFor(() => expect(completedOutput).toHaveBeenCalled());
-    expect(acquireLease).toHaveBeenCalledWith('sid');
+    expect(acquireLease).toHaveBeenCalledExactlyOnceWith('sid');
     expect(leaseRelease).not.toHaveBeenCalled();
     finish({ meta: { id: 'file' } });
     expect((await response).status).toBe(200);
     await vi.waitFor(() => expect(leaseRelease).toHaveBeenCalled());
 });
 
-it('rejects archive saturation before resolving current operation files', async () => {
+it('skips JSON parsing for a full archive budget and resumes validation when it frees', async () => {
+    const { acquireArchiveSlot: acquire } = await vi.importActual<
+        typeof import('../services/files.service')
+    >('../services/files.service');
+    const first = acquire();
+    const second = acquire();
+    try {
+        expect(first).toBeTypeOf('function');
+        expect(second).toBeTypeOf('function');
+        const path = '/api/sessions/sid/files/download';
+        expect((await post('text/plain', '{', path)).status).toBe(415);
+        expect(auth).not.toHaveBeenCalled();
+        const busy = await post('application/json', '{', path);
+        expect(busy.status).toBe(503);
+        expect(await busy.json()).toMatchObject({ type: 'archive_busy' });
+        expect(auth).toHaveBeenCalledOnce();
+        expect(parsedRequests).not.toHaveBeenCalled();
+        expect(readOperation).not.toHaveBeenCalled();
+        first?.();
+        expect((await post('application/json', '{', path)).status).toBe(400);
+        expect(parsedRequests).toHaveBeenCalledOnce();
+        expect(acquireArchiveSlot).not.toHaveBeenCalled();
+    } finally {
+        first?.();
+        second?.();
+    }
+});
+
+it('rechecks archive capacity after parsing and before resolving members', async () => {
     acquireArchiveSlot.mockReturnValueOnce(null);
     const response = await post(
         'application/json',
@@ -288,7 +362,80 @@ it('rejects archive saturation before resolving current operation files', async 
     );
     expect(response.status).toBe(503);
     expect(await response.json()).toMatchObject({ type: 'archive_busy' });
+    expect(parsedRequests).toHaveBeenCalledOnce();
     expect(resolved).not.toHaveBeenCalled();
+    expect(readOperation).not.toHaveBeenCalled();
+});
+
+it.each(['disconnect', 'deadline'])(
+    'releases an archive stopped by %s during member verification',
+    async (reason) => {
+        const release = vi.fn();
+        acquireArchiveSlot.mockReturnValueOnce(release);
+        resolved.mockImplementationOnce(async (sid, ids, read) => {
+            for (const id of ids) await read(sid, id);
+            return { found: [], missing: ids };
+        });
+        completedOutput.mockResolvedValueOnce({ meta: { id: 'first' } });
+        completedOutput.mockImplementationOnce(
+            (_sid, _record, _id, signal: AbortSignal) =>
+                new Promise((_resolve, reject) =>
+                    signal.addEventListener(
+                        'abort',
+                        () => reject(signal.reason),
+                        { once: true },
+                    ),
+                ),
+        );
+        const client = new AbortController();
+        const response = fetch(base + '/api/sessions/sid/files/download', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ids: ['a', 'b', 'c'] }),
+            signal: client.signal,
+        });
+        await vi.waitFor(() =>
+            expect(completedOutput).toHaveBeenCalledTimes(2),
+        );
+        if (reason === 'disconnect') {
+            client.abort();
+            await expect(response).rejects.toThrow();
+        } else {
+            const limited = await response;
+            expect(limited.status).toBe(503);
+            expect(await limited.json()).toMatchObject({
+                type: 'archive_busy',
+            });
+        }
+        await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
+        expect(acquireLease).toHaveBeenCalledExactlyOnceWith('sid');
+        expect(leaseRelease).toHaveBeenCalled();
+        expect(readOperation).toHaveBeenCalledOnce();
+        expect(completedOutput.mock.calls[0][1]).toBe(
+            completedOutput.mock.calls[1][1],
+        );
+        expect(completedOutput).toHaveBeenCalledTimes(2);
+        expect(onStorageFault).not.toHaveBeenCalled();
+    },
+);
+
+it('releases the response lease when the client leaves during operation lookup', async () => {
+    let finish!: (record: { operation: { id: string } }) => void;
+    readOperation.mockReturnValueOnce(
+        new Promise((resolve) => (finish = resolve)),
+    );
+    const controller = new AbortController();
+    const response = fetch(base + '/api/sessions/sid/files/file/meta', {
+        signal: controller.signal,
+    });
+    await vi.waitFor(() => expect(readOperation).toHaveBeenCalled());
+    controller.abort();
+    await expect(response).rejects.toThrow();
+    await vi.waitFor(() => expect(leaseRelease).toHaveBeenCalled());
+    finish({ operation: { id: 'operation' } });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(acquireLease).toHaveBeenCalledExactlyOnceWith('sid');
+    expect(completedOutput).not.toHaveBeenCalled();
 });
 
 it('handles sendFile failure before headers and terminates after headers', async () => {
@@ -320,19 +467,22 @@ it('handles sendFile failure before headers and terminates after headers', async
     ).rejects.toThrow();
 });
 
-it('rejects invalid parser limits at startup', () => {
+it('rejects an invalid JSON parser limit at startup', () => {
     expect(() => loadEnv({ BODY_LIMIT_JSON: '0mb' })).toThrow(
         'BODY_LIMIT_JSON',
-    );
-    expect(() => loadEnv({ BODY_LIMIT_URLENCODED: 'nonsense' })).toThrow(
-        'BODY_LIMIT_URLENCODED',
     );
 });
 
 it('keeps the JSON error boundary when HTTP logging is enabled', async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     vi.stubEnv('ENABLE_OTEL', 'true');
-    await listen(await createApp());
+    await listen(
+        await createApp({
+            conversions: {
+                acquireSessionUse: acquireLease,
+            } as unknown as ConversionRuntime,
+        }),
+    );
     const response = await post('application/json', '{');
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({

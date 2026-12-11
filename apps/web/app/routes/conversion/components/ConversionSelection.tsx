@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import {
     Button,
     displayBytes,
@@ -17,6 +17,7 @@ export function ConversionSelection({
     items,
     errors,
     disabled,
+    focusHeading = false,
     outputMime,
     onMime,
     onAdd,
@@ -30,31 +31,44 @@ export function ConversionSelection({
     onDismissError: (id: string) => void;
     onClearErrors: () => void;
     disabled: boolean;
+    focusHeading?: boolean;
     outputMime: OutputMimeType;
     onMime: (mime: OutputMimeType) => void;
     onAdd: (files: File[]) => void;
     onRemove: (file: LocalConversionFile) => void;
     onSubmit: () => void;
 }) {
+    const heading = useRef<HTMLHeadingElement>(null);
     const browse = useRef<HTMLButtonElement>(null);
-    const dismissButtons = useRef(new Map<string, HTMLButtonElement>());
-    const [announcement, setAnnouncement] = useState('');
-    const previousIds = useRef(new Set<string>());
+    const selectionId = useId();
+    const dismissPrefix = `${selectionId}-dismiss-`;
+    const removePrefix = `${selectionId}-remove-`;
     useEffect(() => {
-        const added = errors.filter(
-            (error) => !previousIds.current.has(error.id),
-        );
-        previousIds.current = new Set(errors.map((error) => error.id));
-        if (added.length)
-            setAnnouncement(added.map((error) => error.message).join(' '));
-        else if (!errors.length) setAnnouncement('');
-    }, [errors]);
+        if (focusHeading) heading.current?.focus();
+    }, [focusHeading]);
+    function focusAfterRemoval(
+        list: { id: string }[],
+        index: number,
+        buttonPrefix: string,
+    ) {
+        const neighbor = list[index + 1] ?? list[index - 1];
+        (neighbor
+            ? document.getElementById(buttonPrefix + neighbor.id)
+            : browse.current
+        )?.focus();
+    }
     return (
         <section
             aria-label="Select images"
             className="surface-panel flex flex-col gap-5"
         >
-            <h1 className="text-3xl sm:text-4xl font-bold">Convert images</h1>
+            <h1
+                ref={heading}
+                tabIndex={-1}
+                className="text-3xl sm:text-4xl font-bold"
+            >
+                Convert images
+            </h1>
             <p className="text-muted-foreground">
                 Select images and an output format. Completed images are
                 available as soon as they are ready.
@@ -65,22 +79,27 @@ export function ConversionSelection({
                 onAdd={onAdd}
                 browseRef={browse}
             />
-            {items.length > 0 && (
-                <p aria-live="polite" aria-atomic="true">
-                    {items.length} {items.length === 1 ? 'file' : 'files'} ready
-                    to upload.
-                </p>
-            )}
-            <div
-                className="sr-only"
-                role="status"
+            <p
+                className={items.length ? undefined : 'sr-only'}
                 aria-live="polite"
                 aria-atomic="true"
             >
-                {announcement}
+                {items.length
+                    ? `${items.length} ${items.length === 1 ? 'file' : 'files'} ready to upload.`
+                    : 'No files selected.'}
+            </p>
+            <div
+                className="sr-only"
+                role="status"
+                aria-atomic="false"
+                aria-relevant="additions"
+            >
+                {errors.map((error) => (
+                    <p key={error.id}>{error.message}</p>
+                ))}
             </div>
             {errors.length > 0 && (
-                <div className="border-l-4 border-destructive/60 pl-3 text-destructive">
+                <div className="border-l-4 border-destructive pl-3 text-destructive">
                     <div className="flex justify-start">
                         <Button
                             variant="ghost"
@@ -107,27 +126,13 @@ export function ConversionSelection({
                                     variant="ghost"
                                     className="w-11 shrink-0 text-destructive font-normal"
                                     aria-label={`Dismiss error: ${error.message}`}
-                                    ref={(element) => {
-                                        if (element)
-                                            dismissButtons.current.set(
-                                                error.id,
-                                                element,
-                                            );
-                                        else
-                                            dismissButtons.current.delete(
-                                                error.id,
-                                            );
-                                    }}
+                                    id={dismissPrefix + error.id}
                                     onClick={() => {
-                                        const next =
-                                            errors[index + 1] ??
-                                            errors[index - 1];
-                                        (next
-                                            ? dismissButtons.current.get(
-                                                  next.id,
-                                              )
-                                            : browse.current
-                                        )?.focus();
+                                        focusAfterRemoval(
+                                            errors,
+                                            index,
+                                            dismissPrefix,
+                                        );
                                         onDismissError(error.id);
                                     }}
                                 >
@@ -147,12 +152,20 @@ export function ConversionSelection({
                         aria-label="Pending images"
                         className="flex flex-wrap justify-center gap-4 sm:justify-start"
                     >
-                        {items.map((item) => (
+                        {items.map((item, index) => (
                             <PendingFileCard
                                 key={item.id}
                                 item={item}
                                 disabled={disabled}
-                                onRemove={onRemove}
+                                removeId={removePrefix + item.id}
+                                onRemove={() => {
+                                    focusAfterRemoval(
+                                        items,
+                                        index,
+                                        removePrefix,
+                                    );
+                                    onRemove(item);
+                                }}
                             />
                         ))}
                     </ul>

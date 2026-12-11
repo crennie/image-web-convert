@@ -136,14 +136,7 @@ describe('processImageToMimeType (unit)', () => {
         const converted = Buffer.from('jpegdata'); // heic-convert result consumed by sharp
         mockedFT.mockResolvedValueOnce(sniff);
         mockedReadFile.mockResolvedValueOnce(heicBuffer);
-        //mockedHeicConvert.mockResolvedValueOnce(converted);
-
-        const convertedAb = converted.buffer.slice(
-            converted.byteOffset,
-            converted.byteOffset + converted.byteLength,
-        );
-
-        mockedHeicConvert.mockResolvedValueOnce(convertedAb as ArrayBuffer);
+        mockedHeicConvert.mockResolvedValueOnce(converted);
 
         const meta = { width: 500, height: 300, hasAlpha: false, pages: 1 };
         const out = {
@@ -160,9 +153,11 @@ describe('processImageToMimeType (unit)', () => {
         // file-type + heic path
         expect(mockedFT).toHaveBeenCalledWith(inputPath);
         expect(mockedReadFile).toHaveBeenCalledWith(inputPath);
-        expect(mockedHeicConvert).toHaveBeenCalledWith(
-            expect.objectContaining({ format: 'JPEG', quality: 0.9 }),
-        );
+        expect(mockedHeicConvert).toHaveBeenCalledWith({
+            buffer: heicBuffer,
+            format: 'JPEG',
+            quality: 0.9,
+        });
 
         // Sharp inspects the HEIC header before heic-convert runs.
         expect(mockedSharp).toHaveBeenNthCalledWith(
@@ -176,7 +171,7 @@ describe('processImageToMimeType (unit)', () => {
         // Then Sharp inspects and encodes the converted buffer.
         expect(mockedSharp).toHaveBeenNthCalledWith(
             2,
-            convertedAb,
+            converted,
             expect.objectContaining({
                 animated: false,
                 failOn: 'error',
@@ -185,7 +180,7 @@ describe('processImageToMimeType (unit)', () => {
         );
         expect(mockedSharp).toHaveBeenNthCalledWith(
             3,
-            convertedAb,
+            converted,
             expect.objectContaining({
                 animated: false,
                 limitInputPixels: 268435456,
@@ -248,7 +243,7 @@ describe('processImageToMimeType (unit)', () => {
     it('HEIC: preserves alpha in the intermediate image', async () => {
         mockedFT.mockResolvedValueOnce({ mime: 'image/heic', ext: '.heic' });
         mockedReadFile.mockResolvedValueOnce(Buffer.from([1, 2, 3]));
-        mockedHeicConvert.mockResolvedValueOnce(new ArrayBuffer(4));
+        mockedHeicConvert.mockResolvedValueOnce(new Uint8Array(4));
         setupSharp(
             { width: 2, height: 2, hasAlpha: true, pages: 1 },
             { data: Buffer.from([1]), info: { width: 2, height: 2 } },

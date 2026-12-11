@@ -2,14 +2,18 @@ import { spawn } from 'node:child_process';
 import { resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
-const runner = resolve(root, 'node_modules/.bin/vite-node');
+const runner = resolve(root, 'node_modules/.bin/jiti');
 const worker = resolve(root, 'apps/api/tools/image-budget.worker.ts');
-const config = resolve(root, 'apps/api/vite.config.ts');
 
 async function measure(name) {
-    const child = spawn(runner, ['--script', '--config', config, worker], {
+    const child = spawn(process.execPath, [runner, worker], {
         cwd: root,
-        env: { ...process.env, IMAGE_BUDGET_CASE: name },
+        env: {
+            ...process.env,
+            JITI_FS_CACHE: 'false',
+            NODE_DISABLE_COMPILE_CACHE: '1',
+            IMAGE_BUDGET_CASE: name,
+        },
         stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdout = '';

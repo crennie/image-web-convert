@@ -174,6 +174,7 @@ describe('conversion boundary schemas', () => {
         'operation_not_found',
         'conversion_conflict',
         'conversion_capacity_exceeded',
+        'upload_slots_full',
         'stale_file_upload',
         'upload_size_mismatch',
         'storage_error',

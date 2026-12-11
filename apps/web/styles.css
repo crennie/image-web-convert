@@ -12,8 +12,9 @@
     --secondary-foreground: #194c49;
     --destructive: #b42338;
     --muted: #f0f5f8;
-    --muted-foreground: #526574;
+    --muted-foreground: #455965;
     --border: #bfced7;
+    --control-border: #677c88;
     --glow: #bcdedb;
     --glow-secondary: #d4dcf2;
     --panel-shadow: 0 16px 48px -24px #193e5260;
@@ -33,6 +34,7 @@
         --muted: #213542;
         --muted-foreground: #b0c1cf;
         --border: #496170;
+        --control-border: #8aa2b0;
         --glow: #183d43;
         --glow-secondary: #252f50;
         --panel-shadow: 0 16px 48px -24px #000000b0;
@@ -53,9 +55,14 @@
     --color-muted: var(--muted);
     --color-muted-foreground: var(--muted-foreground);
     --color-border: var(--border);
+    --color-control-border: var(--control-border);
 }
 
 @layer base {
+    html {
+        /* Leave space for the sticky navigation and keyboard focus outline. */
+        scroll-padding-block-start: 4.75rem;
+    }
     body {
         margin: 0;
         font-family: var(--font-sans);
@@ -83,24 +90,32 @@
     }
     select {
         min-height: 2.75rem;
-        border: 1px solid var(--border);
+        border: 1px solid var(--control-border);
         border-radius: 0.75rem;
         padding: 0.625rem 1rem;
         background-color: var(--surface);
         color: var(--foreground);
         font: inherit;
     }
+    select:enabled:hover {
+        border-color: var(--primary);
+    }
     option {
         background-color: var(--surface);
         color: var(--foreground);
     }
     select:disabled {
-        opacity: 0.6;
+        color: var(--muted-foreground);
+        background-color: var(--muted);
+        border-color: var(--border);
         cursor: not-allowed;
     }
-    :where(button, a, select, input):focus-visible {
+    :where(button, a, select, input, [tabindex]):focus-visible {
         outline: 3px solid var(--primary);
         outline-offset: 4px;
+    }
+    #main-content:focus-visible {
+        outline-offset: -3px;
     }
     [role='alert'] {
         color: var(--destructive);
@@ -116,6 +131,21 @@
 }
 
 @layer components {
+    .skip-link {
+        position: fixed;
+        z-index: 60;
+        inset-block-start: 0.625rem;
+        inset-inline-start: 1rem;
+        transform: translateY(calc(-100% - 1rem));
+        padding: 0.625rem 1rem;
+        border-radius: 0.75rem;
+        background: var(--surface);
+        color: var(--foreground);
+        font-weight: 600;
+    }
+    .skip-link:focus {
+        transform: none;
+    }
     .navbar-background {
         background: var(--surface);
         box-shadow: 0 2px 16px #102d3b0d;
@@ -136,6 +166,7 @@
         width: 100%;
         height: 100%;
         pointer-events: none;
+        opacity: 0.3;
         z-index: 0;
     }
     .site-content {
