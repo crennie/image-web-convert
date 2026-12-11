@@ -1,5 +1,7 @@
 # Schemas library
 
-Shared Zod contracts for image formats, sessions, asynchronous conversion operations, downloads, and API errors. The API validates requests and stored metadata with these schemas; the web app validates responses and uses the same image limits.
+The API and web app share Zod contracts for image formats, session responses, conversion requests and snapshots, downloads, and errors. The browser uses the default selection limits until it receives the API's effective limits for the session. [Public exports](src/index.ts)
 
-Exports are in [`src/index.ts`](src/index.ts). From the repository root, run `node tools/nx.mjs test @image-web-convert/schemas` or `node tools/nx.mjs build @image-web-convert/schemas`.
+The API extends these contracts when reading persisted conversion records and per-file receipts. [Conversion storage schema](../../apps/api/src/services/conversion-storage.schema.ts)
+
+From the repository root, run `node tools/nx.mjs test @image-web-convert/schemas` or `node tools/nx.mjs build @image-web-convert/schemas`.

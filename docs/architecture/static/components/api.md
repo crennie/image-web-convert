@@ -1,29 +1,13 @@
-# API Components
+# API components
 
-```mermaid
-flowchart LR
-    http["Express routes and controllers"]
-    session["Session service and bearer authentication"]
-    runtime["Conversion runtime"]
-    state["Operation and file transitions"]
-    store["Conversion storage"]
-    encoder["Encoder child · Sharp and HEIC conversion"]
-    files["File resolution and ZIP streaming"]
-    disk[("Local filesystem")]
+| Component                                                                                                                                                                    | Responsibility                                                                                                                                                                                    |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [HTTP routes](../../../../apps/api/src/api/index.ts) and [authorization](../../../../apps/api/src/controllers/conversions.http.ts)                                           | Acquire a session lease for the request, validate IDs and authenticate the bearer token. Manifest and ZIP routes authorize before parsing JSON.                                                   |
+| [Upload controller](../../../../apps/api/src/controllers/conversions.controller.ts) and [multipart receiver](../../../../apps/api/src/controllers/conversion-upload.http.ts) | Admit a single file for a manifest slot, then stream and hash its bytes on the durable volume.                                                                                                    |
+| [Conversion runtime](../../../../apps/api/src/services/conversion-runtime.service.ts)                                                                                        | Own the queue, upload claims, disk reservations, deadlines and per-session leases. Run one encoder child at a time.                                                                               |
+| [Conversion state](../../../../apps/api/src/services/conversions.service.ts)                                                                                                 | Apply file and operation transitions, derive counts and project the public snapshot.                                                                                                              |
+| [Conversion storage](../../../../apps/api/src/services/conversion-storage.service.ts)                                                                                        | Serialize operation updates, publish input and output artifacts, verify receipts and reconcile interrupted writes.                                                                                |
+| [Encoder parent](../../../../apps/api/src/services/image-worker.service.ts) and [child](../../../../apps/api/src/image-worker.ts)                                            | Pass an open input descriptor to the child for HEIC preprocessing and Sharp encoding. The parent validates metadata and reserves space, then streams and hashes the result into its staging file. |
+| [File routes](../../../../apps/api/src/routes/conversion-files.routes.ts) and [file service](../../../../apps/api/src/services/files.service.ts)                             | Verify requested commits against one operation snapshot, serve the individual image or metadata, or stream a ZIP. Stop verification and archiving on disconnect.                                  |
 
-    http -->|Create or authenticate a session| session
-    http -->|Admit work, read status, cancel, verify output| runtime
-    http -->|Resolve and serve downloads| files
-    runtime -->|Pass one open input descriptor at a time| encoder
-    runtime -->|Apply lifecycle rules| state
-    runtime -->|Accept, publish, verify, recover| store
-    store -->|Validate transitions at commit| state
-    session --> disk
-    store --> disk
-    encoder -->|Return bytes and metadata| runtime
-    files -->|Read committed files| disk
-```
-
-The HTTP layer checks the session token, slot and upload capacity before staging multipart bytes. The runtime selects ready operations in FIFO order once all slots have been accepted or permanently rejected. It processes each batch in manifest order. HEIC preprocessing and Sharp encoding run in a short-lived child. The parent terminates it on timeout or expiry and holds the slot through child exit. [Runtime](../../../../apps/api/src/services/conversion-runtime.service.ts) · [Image service](../../../../apps/api/src/services/image.service.ts)
-
-Download routes hold a session lease through response completion or disconnect. For each requested file, conversion storage verifies the committed output. Express sends individual images and the file service streams ZIPs. [File routes](../../../../apps/api/src/routes/conversion-files.routes.ts) · [Data and persistence](../data.md)
+An upload holds its claim through staging cleanup. An encoder timeout kills the child and the runtime waits for its exit before releasing the slot. A download keeps a session lease through response completion or disconnect, so the expiry sweep can safely delete files after use. [Operating constraints](../../quality/constraints.md)

@@ -5,17 +5,12 @@ Date: 2026-10-02
 
 ## Context
 
-A batch can contain both convertible and failing images. Cancellation or process interruption may also occur after some outputs finish. This ADR records the existing per-file publication design.
+A batch may contain an image the encoder cannot decode. Users still need the successful files, including when they cancel the remaining work or the API restarts mid-batch.
 
 ## Decision
 
-Accept uploads per manifest slot and commit each converted output separately, with metadata and durable commit evidence. Keep completed files available while siblings are processing, failed, or cancelled. Reconcile receipts and operation state during startup recovery.
+Commit each converted output separately. Storage verifies the staged image, publishes the image and metadata, writes a receipt with the output fingerprint, then replaces the operation snapshot. The receipt lets recovery establish that publication finished if the API crashed before it updated the snapshot. [Storage implementation](../../../apps/api/src/services/conversion-storage.service.ts) · [Restart recovery](../dynamic/recover-conversion.md)
 
 ## Consequences
 
-Users can download successful files without waiting for an all-or-nothing batch result. Operation snapshots can report partial completion. Storage and recovery must verify each file's evidence and preserve successful siblings through failures and cancellation. ZIP downloads include available requested outputs and report missing IDs.
-
-## Alternatives
-
-- An atomic batch commit would simplify a single final outcome but discard useful completed results when one file fails or a batch is cancelled.
-- Publishing output without commit evidence would make a crash between file publication and snapshot update ambiguous.
+Users can download a committed file while siblings are processing, failed or cancelled. Each read verifies the committed metadata and image against the receipt, adding disk I/O. A ZIP can include the available requested files and list missing IDs in `X-Missing-Ids`. [Download routes](../../../apps/api/src/routes/conversion-files.routes.ts)

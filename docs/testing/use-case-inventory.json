@@ -3,8 +3,8 @@
     "scope": "Current /conversion browser workflow, public session/conversion/file API, and API lifecycle behavior affecting conversion and retrieval. Includes browser, separately started API, and focused in-process environments.",
     "testMappingStatus": "reviewed",
     "excluded": [
-        "Old synchronous upload flow as active behavior; its retired upload and read routes are covered only as 404 boundaries.",
-        "Implementation plans, infrastructure setup, generic UI primitives, telemetry, and future distributed processing."
+        "Conversion through the retired synchronous upload endpoint.",
+        "Infrastructure setup, generic UI primitives, telemetry, and distributed processing."
     ],
     "documentedLimitations": [
         "Reload or a new tab cannot resume a batch because browser credentials are not persisted.",
@@ -19,7 +19,6 @@
                 "apps/web/app/routes/conversion/components/ConversionSelection.tsx",
                 "apps/web/app/routes/conversion/components/ConversionOperationPanel.tsx",
                 "docs/architecture/dynamic/process-conversion.md",
-                "README.md",
                 "docs/architecture/quality/constraints.md",
                 "docs/architecture/static/domain.md",
                 "docs/architecture/static/data.md",
@@ -27,10 +26,11 @@
                 "apps/api/src/routes/sessions.routes.ts",
                 "apps/api/src/app.ts",
                 "apps/api/src/env.ts",
-                "docs/plans/project-finalization.md",
                 "apps/api/src/services/sessions.service.ts",
                 "apps/api/src/services/auth.service.ts",
-                "libs/ui/src/lib/file-upload/hooks/useValidation.ts"
+                "libs/ui/src/lib/file-upload/hooks/useValidation.ts",
+                "docs/api.md",
+                "docs/self-host.md"
             ],
             "cases": [
                 {
@@ -134,7 +134,7 @@
                     "when": "It requests one",
                     "then": "It receives a bearer token, fixed expiry, and effective upload limits; the API persists a token hash.",
                     "sources": [
-                        "README.md",
+                        "docs/api.md",
                         "docs/architecture/quality/constraints.md",
                         "docs/architecture/static/domain.md",
                         "docs/architecture/static/data.md"
@@ -195,7 +195,6 @@
                     "when": "It sends an authenticated session request",
                     "then": "The API rejects the request with a storage error rather than granting access or reporting a missing session.",
                     "sources": [
-                        "docs/plans/project-finalization.md",
                         "apps/api/src/services/sessions.service.ts",
                         "apps/api/src/services/auth.service.ts"
                     ],
@@ -227,7 +226,7 @@
                     "when": "It creates a fixed manifest",
                     "then": "The API assigns ordered file slots and returns an authoritative operation snapshot.",
                     "sources": [
-                        "README.md",
+                        "docs/api.md",
                         "docs/architecture/dynamic/process-conversion.md",
                         "docs/architecture/static/domain.md",
                         "docs/architecture/static/data.md"
@@ -252,7 +251,7 @@
                     "when": "It retries the same request ID and intent",
                     "then": "The existing operation and slot IDs are returned without creating a second operation.",
                     "sources": [
-                        "README.md",
+                        "docs/api.md",
                         "docs/architecture/dynamic/process-conversion.md"
                     ],
                     "tests": [
@@ -283,7 +282,7 @@
                     "when": "It submits changed intent",
                     "then": "The API returns `409 conversion_conflict` and preserves the original operation.",
                     "sources": [
-                        "README.md",
+                        "docs/api.md",
                         "docs/architecture/dynamic/process-conversion.md"
                     ],
                     "tests": [
@@ -306,7 +305,7 @@
                     "when": "It creates an operation",
                     "then": "The API rejects it without consuming the session or staging files.",
                     "sources": [
-                        "README.md",
+                        "docs/api.md",
                         "docs/architecture/quality/constraints.md"
                     ],
                     "tests": [
@@ -337,7 +336,8 @@
                     "when": "It creates an operation",
                     "then": "The API returns `413 upload_limit_exceeded` before upload staging; a valid later request can still use the session.",
                     "sources": [
-                        "README.md",
+                        "docs/api.md",
+                        "docs/self-host.md",
                         "docs/architecture/quality/constraints.md",
                         "docs/architecture/quality/requirements.md"
                     ],
@@ -377,7 +377,8 @@
                     "when": "It creates another operation",
                     "then": "The API rejects new admission while an idempotent retry of an existing operation still succeeds.",
                     "sources": [
-                        "README.md",
+                        "docs/api.md",
+                        "docs/self-host.md",
                         "docs/architecture/quality/constraints.md",
                         "docs/architecture/quality/requirements.md"
                     ],
@@ -401,7 +402,7 @@
                     "when": "Another session is requested",
                     "then": "The endpoint rate limiter rejects the request.",
                     "sources": [
-                        "README.md",
+                        "docs/self-host.md",
                         "apps/api/src/routes/sessions.routes.ts"
                     ],
                     "tests": [
@@ -440,7 +441,7 @@
                     "when": "The client exhausts its request budget",
                     "then": "Only trusted proxy peers affect client identity, and excess requests are rejected before body parsing with a retry deadline.",
                     "sources": [
-                        "README.md",
+                        "docs/self-host.md",
                         "apps/api/src/app.ts",
                         "apps/api/src/env.ts"
                     ],
@@ -480,7 +481,7 @@
                     "when": "It accesses an operation or upload slot",
                     "then": "Access is rejected before upload bytes are staged or another session's operation is exposed.",
                     "sources": [
-                        "README.md",
+                        "docs/api.md",
                         "docs/architecture/quality/constraints.md",
                         "docs/architecture/quality/requirements.md"
                     ],
@@ -512,7 +513,7 @@
                     "when": "It creates an operation or uploads",
                     "then": "Access is rejected and no operation or request body is staged.",
                     "sources": [
-                        "README.md",
+                        "apps/api/src/services/auth.service.ts",
                         "docs/architecture/quality/constraints.md"
                     ],
                     "tests": [
@@ -565,14 +566,19 @@
         {
             "id": "upload-and-processing",
             "sources": [
-                "README.md",
                 "apps/api/src/services/image.service.ts",
                 "docs/architecture/dynamic/process-conversion.md",
                 "docs/architecture/static/domain.md",
                 "docs/architecture/static/data.md",
                 "docs/architecture/quality/constraints.md",
                 "docs/architecture/quality/requirements.md",
-                "docs/architecture/decisions/ADR-002-commit-files-independently.md"
+                "docs/architecture/decisions/ADR-002-commit-files-independently.md",
+                "docs/api.md",
+                "docs/self-host.md",
+                "apps/api/src/services/conversion-runtime.service.ts",
+                "apps/api/src/services/conversions.service.ts",
+                "apps/web/app/routes/conversion/api/conversionPolling.ts",
+                "apps/web/app/routes/conversion/components/ConversionOperationStatus.tsx"
             ],
             "cases": [
                 {
@@ -582,7 +588,7 @@
                     "when": "It uploads one valid multipart file",
                     "then": "The API durably accepts the bytes and acknowledges the slot before conversion finishes.",
                     "sources": [
-                        "README.md",
+                        "docs/api.md",
                         "docs/architecture/dynamic/process-conversion.md",
                         "docs/architecture/static/domain.md",
                         "docs/architecture/static/data.md"
@@ -615,7 +621,7 @@
                     "when": "It repeats that slot PUT",
                     "then": "The accepted slot is acknowledged without replacing bytes or converting twice.",
                     "sources": [
-                        "README.md",
+                        "docs/api.md",
                         "docs/architecture/dynamic/process-conversion.md"
                     ],
                     "tests": [
@@ -646,7 +652,6 @@
                     "when": "It retries after the failed transfer",
                     "then": "Temporary staging is removed and the same slot can still accept a valid upload.",
                     "sources": [
-                        "README.md",
                         "docs/architecture/dynamic/process-conversion.md"
                     ],
                     "tests": [
@@ -677,7 +682,6 @@
                     "when": "It uploads the slot",
                     "then": "The slot becomes a permanent file failure and successful siblings can continue.",
                     "sources": [
-                        "README.md",
                         "docs/architecture/dynamic/process-conversion.md"
                     ],
                     "tests": [
@@ -708,7 +712,7 @@
                     "when": "A second upload targets that slot",
                     "then": "The second request gets `409 upload_in_progress` before another body is staged.",
                     "sources": [
-                        "README.md",
+                        "docs/api.md",
                         "docs/architecture/quality/constraints.md"
                     ],
                     "tests": [
@@ -731,7 +735,7 @@
                     "when": "A sibling slot or another session uploads",
                     "then": "Independent uploads proceed within the process capacity limit.",
                     "sources": [
-                        "README.md",
+                        "docs/self-host.md",
                         "docs/architecture/quality/constraints.md"
                     ],
                     "tests": [
@@ -754,7 +758,7 @@
                     "when": "The transfer times out",
                     "then": "The request is aborted, staging is cleaned, and its unaccepted slot remains retryable after settlement.",
                     "sources": [
-                        "README.md",
+                        "docs/self-host.md",
                         "docs/architecture/quality/constraints.md"
                     ],
                     "tests": [
@@ -801,7 +805,7 @@
                     "when": "It uploads",
                     "then": "The API rejects the body before accepting the slot; a valid retry remains possible.",
                     "sources": [
-                        "README.md",
+                        "docs/api.md",
                         "docs/architecture/quality/constraints.md"
                     ],
                     "tests": [
@@ -832,7 +836,6 @@
                     "when": "A ready operation is discovered",
                     "then": "Conversion begins without a start command or status GET.",
                     "sources": [
-                        "README.md",
                         "docs/architecture/dynamic/process-conversion.md"
                     ],
                     "tests": [
@@ -863,7 +866,7 @@
                     "when": "The scheduler runs",
                     "then": "Operations run FIFO and each operation's files run in manifest order, one active conversion per process.",
                     "sources": [
-                        "README.md",
+                        "apps/api/src/services/conversion-runtime.service.ts",
                         "docs/architecture/dynamic/process-conversion.md",
                         "docs/architecture/quality/constraints.md"
                     ],
@@ -887,7 +890,7 @@
                     "when": "Conversion finishes",
                     "then": "Snapshot counts show completion and downloads contain decoded WebP images.",
                     "sources": [
-                        "README.md",
+                        "docs/api.md",
                         "docs/architecture/dynamic/process-conversion.md",
                         "docs/architecture/quality/requirements.md"
                     ],
@@ -911,7 +914,7 @@
                     "when": "Conversion settles",
                     "then": "The snapshot reports partial completion, shows the failed file, and retains the successful download.",
                     "sources": [
-                        "README.md",
+                        "docs/api.md",
                         "docs/architecture/dynamic/process-conversion.md",
                         "docs/architecture/quality/requirements.md",
                         "docs/architecture/decisions/ADR-002-commit-files-independently.md"
@@ -944,7 +947,7 @@
                     "when": "The operation settles",
                     "then": "The operation reports `failed` without claiming a completed output.",
                     "sources": [
-                        "README.md",
+                        "apps/api/src/services/conversions.service.ts",
                         "docs/architecture/dynamic/process-conversion.md"
                     ],
                     "tests": [
@@ -976,7 +979,7 @@
                     "when": "The invocation eventually settles",
                     "then": "A late success is discarded, prior output remains, and the worker slot stays owned until settlement.",
                     "sources": [
-                        "README.md",
+                        "docs/self-host.md",
                         "docs/architecture/quality/constraints.md"
                     ],
                     "tests": [
@@ -1007,7 +1010,7 @@
                     "when": "Polling continues",
                     "then": "The browser keeps the last known state, backs off, accepts a newer snapshot, and stops polling at terminal state.",
                     "sources": [
-                        "README.md",
+                        "apps/web/app/routes/conversion/api/conversionPolling.ts",
                         "docs/architecture/dynamic/process-conversion.md",
                         "docs/architecture/quality/requirements.md"
                     ],
@@ -1031,7 +1034,6 @@
                     "when": "The person retries",
                     "then": "The browser checks the server snapshot first and sends bytes only if the slot still awaits upload.",
                     "sources": [
-                        "README.md",
                         "docs/architecture/dynamic/process-conversion.md"
                     ],
                     "tests": [
@@ -1062,7 +1064,7 @@
                     "when": "The browser reports progress",
                     "then": "Network bytes are distinct from server-accepted and converted file counts.",
                     "sources": [
-                        "README.md",
+                        "apps/web/app/routes/conversion/components/ConversionOperationStatus.tsx",
                         "docs/architecture/quality/requirements.md"
                     ],
                     "tests": [
@@ -1093,7 +1095,7 @@
                     "when": "The API converts the image",
                     "then": "The output applies orientation, normalizes color, omits source metadata, uses the first animation frame, and uses white for transparent JPEG pixels; corrupt HEIC fails the file.",
                     "sources": [
-                        "README.md",
+                        "docs/api.md",
                         "apps/api/src/services/image.service.ts"
                     ],
                     "tests": [
@@ -1148,7 +1150,7 @@
                     "when": "Conversion inspects the input",
                     "then": "The file fails; oversized HEIC is rejected before full raster decode and an at-limit PNG remains convertible.",
                     "sources": [
-                        "README.md",
+                        "docs/self-host.md",
                         "apps/api/src/services/image.service.ts"
                     ],
                     "tests": [
@@ -1185,14 +1187,15 @@
         {
             "id": "retrieve-or-cancel-results",
             "sources": [
-                "README.md",
                 "libs/schemas/src/lib/api/api.ts",
                 "apps/api/src/services/files.service.ts",
                 "docs/architecture/dynamic/process-conversion.md",
                 "docs/architecture/quality/requirements.md",
                 "docs/architecture/decisions/ADR-002-commit-files-independently.md",
-                "docs/plans/project-finalization.md",
-                "apps/api/src/services/conversion-storage.service.ts"
+                "apps/api/src/services/conversion-storage.service.ts",
+                "docs/api.md",
+                "apps/api/src/routes/conversion-files.routes.ts",
+                "apps/web/app/routes/conversion/conversionController.ts"
             ],
             "cases": [
                 {
@@ -1202,7 +1205,7 @@
                     "when": "They request metadata or the image",
                     "then": "The API serves the authenticated metadata and decoded output, even while siblings process.",
                     "sources": [
-                        "README.md",
+                        "docs/api.md",
                         "docs/architecture/dynamic/process-conversion.md",
                         "docs/architecture/quality/requirements.md",
                         "docs/architecture/decisions/ADR-002-commit-files-independently.md"
@@ -1235,7 +1238,7 @@
                     "when": "They request an archive",
                     "then": "Available members are streamed in requested order with collision-safe names and missing IDs reported.",
                     "sources": [
-                        "README.md",
+                        "docs/api.md",
                         "docs/architecture/dynamic/process-conversion.md",
                         "docs/architecture/decisions/ADR-002-commit-files-independently.md"
                     ],
@@ -1267,7 +1270,7 @@
                     "when": "They request that file",
                     "then": "The API returns `404 file_not_found`.",
                     "sources": [
-                        "README.md",
+                        "apps/api/src/routes/conversion-files.routes.ts",
                         "docs/architecture/dynamic/process-conversion.md"
                     ],
                     "tests": [
@@ -1290,7 +1293,7 @@
                     "when": "They request a ZIP",
                     "then": "The API returns `404 file_not_found`.",
                     "sources": [
-                        "README.md",
+                        "docs/api.md",
                         "docs/architecture/dynamic/process-conversion.md"
                     ],
                     "tests": [
@@ -1313,7 +1316,7 @@
                     "when": "They request a ZIP",
                     "then": "The API returns an error rather than a successful partial archive.",
                     "sources": [
-                        "README.md",
+                        "apps/api/src/routes/conversion-files.routes.ts",
                         "docs/architecture/decisions/ADR-002-commit-files-independently.md"
                     ],
                     "tests": [
@@ -1336,7 +1339,7 @@
                     "when": "It requests an archive",
                     "then": "The API rejects malformed or saturated requests before resolving file members; stalled archive work expires and releases capacity.",
                     "sources": [
-                        "README.md",
+                        "docs/api.md",
                         "libs/schemas/src/lib/api/api.ts",
                         "apps/api/src/services/files.service.ts"
                     ],
@@ -1376,7 +1379,7 @@
                     "when": "They cancel it",
                     "then": "Queued/awaiting slots are cancelled and no encoder invocation starts.",
                     "sources": [
-                        "README.md",
+                        "docs/api.md",
                         "docs/architecture/dynamic/process-conversion.md"
                     ],
                     "tests": [
@@ -1399,7 +1402,7 @@
                     "when": "They cancel",
                     "then": "The active file may complete, later files are skipped, and committed results remain downloadable.",
                     "sources": [
-                        "README.md",
+                        "docs/api.md",
                         "docs/architecture/dynamic/process-conversion.md",
                         "docs/architecture/decisions/ADR-002-commit-files-independently.md"
                     ],
@@ -1423,7 +1426,7 @@
                     "when": "They retry or await polling",
                     "then": "The UI does not claim cancellation before confirmation and permits another cancel command.",
                     "sources": [
-                        "README.md",
+                        "apps/web/app/routes/conversion/conversionController.ts",
                         "docs/architecture/dynamic/process-conversion.md"
                     ],
                     "tests": [
@@ -1446,7 +1449,7 @@
                     "when": "The page exits and keepalive cancellation arrives",
                     "then": "The backend cancels later files without requiring the page to wait.",
                     "sources": [
-                        "README.md",
+                        "docs/api.md",
                         "docs/architecture/dynamic/process-conversion.md"
                     ],
                     "tests": [
@@ -1469,7 +1472,7 @@
                     "when": "The browser disappears",
                     "then": "Backend conversion still finishes without polling or a client connection.",
                     "sources": [
-                        "README.md",
+                        "docs/api.md",
                         "docs/architecture/dynamic/process-conversion.md"
                     ],
                     "tests": [
@@ -1492,7 +1495,7 @@
                     "when": "It reads status, cancels, or requests metadata, an image, or a ZIP using its own bearer token",
                     "then": "Each request is rejected without cancelling the operation or exposing the output.",
                     "sources": [
-                        "README.md",
+                        "docs/api.md",
                         "docs/architecture/quality/requirements.md"
                     ],
                     "tests": [
@@ -1515,7 +1518,6 @@
                     "when": "It requests metadata, an image, or a ZIP",
                     "then": "The API rejects the path with a storage error and does not serve a symlink target.",
                     "sources": [
-                        "docs/plans/project-finalization.md",
                         "apps/api/src/services/conversion-storage.service.ts",
                         "apps/api/src/services/files.service.ts"
                     ],
@@ -1537,12 +1539,19 @@
         {
             "id": "expiry-restart-and-compatibility",
             "sources": [
-                "README.md",
                 "docs/architecture/static/data.md",
                 "docs/architecture/dynamic/recover-conversion.md",
                 "docs/architecture/quality/constraints.md",
                 "docs/architecture/quality/requirements.md",
-                "docs/architecture/decisions/ADR-002-commit-files-independently.md"
+                "docs/architecture/decisions/ADR-002-commit-files-independently.md",
+                "docs/self-host.md",
+                "apps/api/src/services/conversion-runtime.service.ts",
+                "apps/api/src/main.ts",
+                "apps/api/src/routes/conversion-files.routes.ts",
+                "apps/api/src/app.ts",
+                "apps/api/src/services/auth.service.ts",
+                "apps/api/src/services/sessions.service.ts",
+                "apps/api/src/services/session-retention.service.ts"
             ],
             "cases": [
                 {
@@ -1552,7 +1561,7 @@
                     "when": "Cleanup runs",
                     "then": "Files remain until active use settles, then the expired operation can be removed.",
                     "sources": [
-                        "README.md",
+                        "docs/self-host.md",
                         "docs/architecture/dynamic/recover-conversion.md",
                         "docs/architecture/quality/constraints.md",
                         "docs/architecture/quality/requirements.md"
@@ -1585,7 +1594,6 @@
                     "when": "It restarts",
                     "then": "Committed output survives, the uncommitted file is marked interrupted, and later accepted files continue.",
                     "sources": [
-                        "README.md",
                         "docs/architecture/dynamic/recover-conversion.md",
                         "docs/architecture/decisions/ADR-002-commit-files-independently.md"
                     ],
@@ -1609,7 +1617,6 @@
                     "when": "It restarts",
                     "then": "The accepted slot remains accepted; the remaining slot can upload and complete.",
                     "sources": [
-                        "README.md",
                         "docs/architecture/dynamic/recover-conversion.md"
                     ],
                     "tests": [
@@ -1662,7 +1669,6 @@
                     "when": "Recovery encounters it",
                     "then": "That session is isolated and healthy operations still run.",
                     "sources": [
-                        "README.md",
                         "docs/architecture/dynamic/recover-conversion.md"
                     ],
                     "tests": [
@@ -1693,7 +1699,7 @@
                     "when": "The production API detects it",
                     "then": "It rejects the request, stops scheduling and readiness, begins bounded shutdown, and exits with an error.",
                     "sources": [
-                        "README.md",
+                        "docs/self-host.md",
                         "docs/architecture/dynamic/recover-conversion.md",
                         "docs/architecture/quality/requirements.md"
                     ],
@@ -1902,7 +1908,8 @@
                     "when": "Shutdown is requested",
                     "then": "New files do not start; active work and leases drain up to the configured grace period.",
                     "sources": [
-                        "README.md",
+                        "docs/self-host.md",
+                        "apps/api/src/services/conversion-runtime.service.ts",
                         "docs/architecture/quality/constraints.md"
                     ],
                     "tests": [
@@ -1941,7 +1948,8 @@
                     "when": "The production API begins shutdown",
                     "then": "New connections are refused, the active download can finish within the grace period, and the process exits with an error afterward.",
                     "sources": [
-                        "README.md",
+                        "docs/self-host.md",
+                        "apps/api/src/main.ts",
                         "docs/architecture/quality/constraints.md"
                     ],
                     "tests": [
@@ -1964,7 +1972,8 @@
                     "when": "The configured shutdown grace period expires",
                     "then": "The production process exits with an error and closes the stalled upload connection.",
                     "sources": [
-                        "README.md",
+                        "docs/self-host.md",
+                        "apps/api/src/main.ts",
                         "docs/architecture/quality/constraints.md"
                     ],
                     "tests": [
@@ -1987,7 +1996,8 @@
                     "when": "The fault occurs before or after response headers are sent",
                     "then": "The API reports a generic 503 before headers or closes the partial response, and both paths trigger fatal storage shutdown.",
                     "sources": [
-                        "README.md",
+                        "apps/api/src/routes/conversion-files.routes.ts",
+                        "apps/api/src/app.ts",
                         "docs/architecture/dynamic/recover-conversion.md"
                     ],
                     "tests": [
@@ -2017,7 +2027,10 @@
                     "given": "A download transport reports that the client disconnected",
                     "when": "The partial response is closed",
                     "then": "The API does not classify the transport error as a fatal storage fault.",
-                    "sources": ["README.md"],
+                    "sources": [
+                        "apps/api/src/routes/conversion-files.routes.ts",
+                        "apps/api/src/app.ts"
+                    ],
                     "tests": [
                         {
                             "evidenceId": "E136",
@@ -2038,7 +2051,8 @@
                     "when": "The API authenticates the session",
                     "then": "The read failure is tagged as storage I/O, returns a generic 503, and signals fatal shutdown; malformed records remain isolated.",
                     "sources": [
-                        "README.md",
+                        "apps/api/src/services/auth.service.ts",
+                        "apps/api/src/services/sessions.service.ts",
                         "docs/architecture/quality/requirements.md"
                     ],
                     "tests": [
@@ -2390,10 +2404,7 @@
                     "given": "It calls the retired synchronous upload endpoint",
                     "when": "The request arrives",
                     "then": "The API returns 404 without staging conversion data; the session can still use the operation API.",
-                    "sources": [
-                        "README.md",
-                        "docs/architecture/quality/constraints.md"
-                    ],
+                    "sources": ["docs/architecture/quality/constraints.md"],
                     "tests": [
                         {
                             "evidenceId": "E46",
@@ -2413,10 +2424,7 @@
                     "given": "A sealed session from the retired synchronous upload flow has stored output",
                     "when": "They request its metadata, file, or ZIP",
                     "then": "Its old metadata, file, and ZIP reads return 404; current operation downloads remain available.",
-                    "sources": [
-                        "README.md",
-                        "docs/architecture/quality/constraints.md"
-                    ],
+                    "sources": ["docs/architecture/quality/constraints.md"],
                     "tests": [
                         {
                             "evidenceId": "E47",
@@ -2437,7 +2445,7 @@
                     "when": "Startup or periodic cleanup runs",
                     "then": "The session directory is reclaimed after active use settles; incomplete creation, symlinks, and unrelated directories are preserved.",
                     "sources": [
-                        "README.md",
+                        "apps/api/src/services/session-retention.service.ts",
                         "docs/architecture/static/data.md"
                     ],
                     "tests": [
@@ -2484,7 +2492,7 @@
                     "when": "Retention scans or removes storage",
                     "then": "Corrupt data is reported and retained for repair; a storage scan or removal failure drops readiness.",
                     "sources": [
-                        "README.md",
+                        "docs/self-host.md",
                         "docs/architecture/dynamic/recover-conversion.md"
                     ],
                     "tests": [
@@ -2631,14 +2639,15 @@
         {
             "id": "additional-documented-boundary-paths",
             "sources": [
-                "README.md",
                 "docs/architecture/quality/constraints.md",
                 "docs/architecture/dynamic/recover-conversion.md",
                 "docs/architecture/static/deployment.md",
                 "apps/api/src/app.ts",
                 "apps/api/src/routes/conversion-files.routes.ts",
                 "apps/api/src/routes/sessions.routes.ts",
-                "apps/web/app/routes/conversion/api/conversionApi.ts"
+                "apps/web/app/routes/conversion/api/conversionApi.ts",
+                "docs/self-host.md",
+                "docs/api.md"
             ],
             "cases": [
                 {
@@ -2648,7 +2657,7 @@
                     "when": "It continues to poll",
                     "then": "The API eventually returns 429 while operation commands retain their separate budget.",
                     "sources": [
-                        "README.md",
+                        "docs/self-host.md",
                         "docs/architecture/quality/constraints.md"
                     ],
                     "tests": [
@@ -2670,7 +2679,9 @@
                     "given": "A ZIP stream is in progress",
                     "when": "They abort the download",
                     "then": "Pending archive work is aborted and the stream does not report a successful result.",
-                    "sources": ["README.md"],
+                    "sources": [
+                        "apps/api/src/routes/conversion-files.routes.ts"
+                    ],
                     "tests": [
                         {
                             "evidenceId": "E49",
@@ -2692,7 +2703,6 @@
                     "when": "The process starts",
                     "then": "Abandoned conversion request staging is removed before requests are served.",
                     "sources": [
-                        "README.md",
                         "docs/architecture/dynamic/recover-conversion.md"
                     ],
                     "tests": [
@@ -2722,7 +2732,10 @@
                     "given": "An archive has started streaming",
                     "when": "Its source fails after headers are sent",
                     "then": "The response closes and its session lease is released.",
-                    "sources": ["README.md"],
+                    "sources": [
+                        "docs/api.md",
+                        "apps/api/src/routes/conversion-files.routes.ts"
+                    ],
                     "tests": [
                         {
                             "evidenceId": "E52",
@@ -2743,7 +2756,7 @@
                     "when": "It requests the archive",
                     "then": "The ZIP response includes missing IDs and grants that origin CORS permission and exposure for X-Missing-Ids.",
                     "sources": [
-                        "README.md",
+                        "docs/api.md",
                         "docs/architecture/quality/constraints.md",
                         "docs/architecture/static/deployment.md",
                         "apps/api/src/app.ts",
@@ -2769,7 +2782,7 @@
                     "when": "It requests another session",
                     "then": "The 429 response includes a retry deadline and grants that origin CORS permission and exposure for Retry-After.",
                     "sources": [
-                        "README.md",
+                        "docs/self-host.md",
                         "docs/architecture/quality/constraints.md",
                         "docs/architecture/static/deployment.md",
                         "apps/api/src/app.ts",
@@ -2794,13 +2807,13 @@
         {
             "id": "browser-control-and-recovery",
             "sources": [
-                "README.md",
                 "apps/web/app/routes/conversion/components/ConversionSelection.tsx",
                 "apps/web/app/routes/conversion/components/ConversionOperationPanel.tsx",
                 "apps/web/app/routes/conversion/components/ConversionOperationStatus.tsx",
                 "apps/web/app/routes/conversion/components/BatchNavigationGuard.tsx",
                 "apps/web/app/components/StatusHelp.tsx",
-                "apps/web/app/routes/conversion/conversionController.ts"
+                "apps/web/app/routes/conversion/conversionController.ts",
+                "docs/self-host.md"
             ],
             "cases": [
                 {
@@ -3123,7 +3136,7 @@
                     "when": "They view the active conversion screen",
                     "then": "The screen shows the server-provided session expiry in local time so completed images can be downloaded before the deadline.",
                     "sources": [
-                        "README.md",
+                        "docs/self-host.md",
                         "apps/web/app/routes/conversion/components/ConversionOperationStatus.tsx"
                     ],
                     "tests": [

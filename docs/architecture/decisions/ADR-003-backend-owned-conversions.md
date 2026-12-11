@@ -5,24 +5,12 @@ Date: 2026-09-30
 
 ## Context
 
-Image conversion can outlive an upload request, and one failed file should not remove successful siblings. The earlier synchronous batch endpoint coupled upload completion, conversion, and response delivery. The active browser needs a stable source of truth after interrupted requests and while other files continue processing.
+Conversion can outlive an upload request or a browser tab. A client that loses an upload response needs to discover whether the API accepted the file before retransmitting it.
 
 ## Decision
 
-The API owns one immutable conversion operation per session: its manifest, options, per-file states, scheduling, cancellation, and aggregate outcome. The browser uploads individual server-assigned slots and reads versioned operation snapshots. The API starts work when all slots are accepted or permanently failed, runs one conversion at a time in FIFO operation order and manifest file order, and commits successful outputs independently. Browser polling only observes progress. The synchronous upload endpoint is retired.
+The API owns one operation per session. Its manifest and options are fixed at creation. Each upload, cancellation or processing transition updates the operation on disk. The scheduler picks ready operations in queue order, processes files in manifest order and can advance work after the browser disconnects. [Runtime](../../../apps/api/src/services/conversion-runtime.service.ts) · [Conversion lifecycle](../dynamic/process-conversion.md)
 
 ## Consequences
 
-- Upload acknowledgement means input acceptance, while conversion completion is reported later in a snapshot.
-- A lost response can be reconciled through an idempotent creation intent or a status read before retrying a slot.
-- The browser needs separate transport progress and server state, plus cancellation and polling behavior.
-- Backend capacity and expiry must cover waiting, uploading, and processing operations.
-
-## Alternatives
-
-- Continue synchronous batch conversion: simpler request flow, but ties long-running work and partial outcomes to one response.
-- Put scheduling in the browser: avoids a server worker, but cannot reliably advance or recover work after a tab or network interruption.
-
-This ADR records the current implementation retrospectively. The original migration detail remains in [the asynchronous conversion plan](../../plans/asynchronous-conversions.md).
-
-The single-process storage constraint is recorded separately in [ADR-001](ADR-001-use-process-owned-filesystem-runtime.md).
+An upload acknowledgement confirms durable input acceptance. The browser shows transfer progress locally and learns file outcomes from revisioned snapshots. After an uncertain transfer, it reads the snapshot before retrying the slot. The API accounts for capacity and expiry even while a batch is waiting for uploads. [Browser controller](../../../apps/web/app/routes/conversion/conversionController.ts) · [Operating constraints](../quality/constraints.md)
