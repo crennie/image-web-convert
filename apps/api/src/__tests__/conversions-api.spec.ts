@@ -492,6 +492,26 @@ it('aborts idle uploads and permits a clean retry', async () => {
     expect((await upload(session, op)).status).toBe(200);
 });
 
+it('returns an explicit retry delay for a full upload slot and permits the waiting session to continue', async () => {
+    runtimeConfig.maxUploads = 1;
+    const first = await createSession();
+    const waiting = await createSession();
+    const firstOp = await operation(first, 1);
+    const waitingOp = await operation(waiting, 1);
+    const held = partial(first, firstOp);
+    await eventually(async () => (await stagedUploads(first)).length === 1);
+    const busy = await upload(waiting, waitingOp);
+    expect(busy.status).toBe(503);
+    expect(busy.headers.get('retry-after')).toBe('1');
+    expect(await busy.json()).toMatchObject({ type: 'upload_slots_full' });
+    expect((await status(waiting, waitingOp)).files[0].status).toBe(
+        'awaiting_upload',
+    );
+    held.destroy();
+    await eventually(async () => (await stagedUploads(first)).length === 0);
+    expect((await upload(waiting, waitingOp)).status).toBe(200);
+});
+
 it('rejects acceptance when cancellation wins during byte transfer', async () => {
     const session = await createSession();
     const op = await operation(session, 1);

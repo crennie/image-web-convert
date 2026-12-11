@@ -113,6 +113,32 @@ test.describe('touch viewport', () => {
     });
 });
 
+test('automatically resumes the upload after a temporary slot refusal', async ({
+    page,
+}) => {
+    const sends: number[] = [];
+    await page.route('**/conversions/*/files/*', async (route) => {
+        if (route.request().method() !== 'PUT') return route.continue();
+        sends.push(Date.now());
+        if (sends.length === 1) {
+            await route.fulfill({
+                status: 503,
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Retry-After': '1',
+                },
+                body: JSON.stringify({ type: 'upload_slots_full' }),
+            });
+        } else await route.continue();
+    });
+    await submit(page, [await image('waiting.png')]);
+    await expect(page.getByRole('status')).toContainText(
+        'Operation: completed',
+    );
+    expect(sends).toHaveLength(2);
+    expect(sends[1] - sends[0]).toBeGreaterThanOrEqual(1000);
+});
+
 test('converts the complete batch and downloads decoded images and ZIP contents', async ({
     page,
 }, info) => {

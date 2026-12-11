@@ -1352,10 +1352,10 @@
                         {
                             "evidenceId": "E93",
                             "file": "apps/api/src/__tests__/request-boundary.spec.ts",
-                            "name": "rejects archive saturation before resolving current operation files",
+                            "name": "skips JSON parsing for a full archive budget and resumes validation when it frees",
                             "layer": "In-process API",
                             "environment": "In-process current operation with saturated archive slot",
-                            "asserts": "Current operation ZIP returns 503 before file resolution."
+                            "asserts": "A full archive budget returns 503 before parsing or file lookup. Releasing a slot restores JSON validation."
                         },
                         {
                             "evidenceId": "E94",

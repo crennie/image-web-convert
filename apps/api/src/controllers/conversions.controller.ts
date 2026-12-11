@@ -16,10 +16,8 @@ import {
 } from './conversions.http';
 
 export async function create(req: Request, res: Response) {
-    const session = await authorizeConversion(req, res);
-    if (!session) return;
     const record = await conversionRuntime(req).createOperation(
-        session.id,
+        conversionParam(req, 'sid'),
         req.body,
     );
     res.status(201).json(conversionSnapshot(record.operation));

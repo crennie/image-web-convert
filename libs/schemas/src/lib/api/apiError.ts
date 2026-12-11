@@ -23,6 +23,8 @@ export type ApiErrorSessionExpired = z.infer<
 
 export const ApiErrorUploadInProgressSchema =
     apiErrorSchema('upload_in_progress');
+export const ApiErrorUploadSlotsFullSchema =
+    apiErrorSchema('upload_slots_full');
 export type ApiErrorUploadInProgress = z.infer<
     typeof ApiErrorUploadInProgressSchema
 >;
@@ -72,6 +74,7 @@ export const ApiErrorSchema = z.discriminatedUnion('type', [
     ApiErrorSessionNotFoundSchema,
     ApiErrorSessionExpiredSchema,
     ApiErrorUploadInProgressSchema,
+    ApiErrorUploadSlotsFullSchema,
     ApiErrorUploadFilesSchema,
     ApiErrorInvalidRequestSchema,
     ApiErrorFileNotFoundSchema,

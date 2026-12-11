@@ -30,7 +30,12 @@ import {
 import type { StoredConversion } from './conversion-storage.schema';
 import { conversionStoragePaths, UPLOAD_DIR } from './storage.paths';
 import { DEFAULT_IMG_OPTS } from './image.config';
-import type { ProcessInput, ProcessOutput } from './image.service';
+import type {
+    OutputDestination,
+    ProcessInput,
+    ProcessOutput,
+    StagedProcessOutput,
+} from './image.service';
 import { runImageWorker } from './image-worker.service';
 import {
     createConversionOperation,
@@ -64,7 +69,10 @@ export function createConversionRuntime(
         config?: ConversionRuntimeConfig;
         imageLimits?: SessionImageConfig;
         clock?: ConversionRuntimeClock;
-        convert?: (input: ProcessInput) => Promise<ProcessOutput>;
+        convert?: (
+            input: ProcessInput,
+            destination: OutputDestination,
+        ) => Promise<ProcessOutput | StagedProcessOutput>;
         onError?: (error: unknown, sessionId?: string) => void;
         onFault?: (error: unknown) => void;
     } = {},
@@ -77,7 +85,9 @@ export function createConversionRuntime(
         options.store ??
         createConversionStorage({ root, now: () => clock.now() });
     const retention = createSessionRetention(root, () => clock.now());
-    const convert = options.convert ?? runImageWorker;
+    const convert =
+        options.convert ??
+        ((input, destination) => runImageWorker(input, undefined, destination));
     const report =
         options.onError ??
         ((error) =>
@@ -90,7 +100,9 @@ export function createConversionRuntime(
     const prunedStops = new Set<string>();
     const leases = new Map<string, number>();
     const deleting = new Set<string>();
-    const uploads = new Map<string, bigint>();
+    const uploads = new Set<string>();
+    const reservations = new Map<string | symbol, bigint>();
+    let reservationVersion = 0;
     const drainListeners = new Set<() => void>();
     let started = false;
     let initializing = false;
@@ -243,11 +255,55 @@ export function createConversionRuntime(
         );
     }
 
+    async function reserveStorage(
+        key: string | symbol,
+        bytes: bigint,
+        assertActive: () => void,
+    ) {
+        // A claim can be released after its bytes hit disk while statfs is in
+        // flight. Resample whenever our view of outstanding claims changed.
+        let version: number;
+        let available: bigint;
+        do {
+            assertActive();
+            version = reservationVersion;
+            const disk = await fs
+                .statfs(root, { bigint: true })
+                .catch((cause) => {
+                    const error = new ConversionStorageError(
+                        'Unable to inspect storage capacity',
+                        cause,
+                    );
+                    halt(error);
+                    throw error;
+                });
+            assertActive();
+            available = disk.bavail * disk.bsize;
+        } while (version !== reservationVersion);
+        // No await between checking other live reservations and claiming this one.
+        let required = bytes + BigInt(config.minFreeBytes);
+        for (const [other, reserved] of reservations)
+            if (other !== key) required += reserved;
+        if (available < required)
+            throw new ConversionTransitionError(
+                'conversion_capacity_exceeded',
+                'Insufficient free storage',
+            );
+        reservations.set(key, bytes);
+        reservationVersion++;
+    }
+
+    function releaseStorage(key: string | symbol) {
+        if (reservations.delete(key)) reservationVersion++;
+    }
+
     async function processFile(record: StoredConversion, fileId: string) {
         const { sessionId: sid, id: oid } = record.operation;
         const release = acquireSessionUse(sid);
         let timer: Timer | undefined;
         let deadlineWrite: Promise<unknown> | undefined;
+        const reservation = Symbol('converted output');
+        let staged: StagedProcessOutput | undefined;
         try {
             const claimed = await store.update(sid, oid, (operation) => {
                 assertAccepting();
@@ -277,39 +333,78 @@ export function createConversionRuntime(
                 requestDeadline,
                 Math.max(0, deadline - clock.now().getTime()),
             );
-            let result: ProcessOutput | undefined;
+            // Atomic publication also creates an updated snapshot, receipt and
+            // metadata while the input, stage and old snapshot still exist.
+            const commitHeadroom =
+                Buffer.byteLength(JSON.stringify(claimed, null, 2)) + 64 * 1024;
+            const destination: OutputDestination = {
+                stage: conversionStoragePaths(sid, root).staged(secureId()),
+                reserve: (bytes) =>
+                    reserveStorage(
+                        reservation,
+                        BigInt(bytes + commitHeadroom),
+                        () => encoder.signal.throwIfAborted(),
+                    ),
+            };
+            let result: ProcessOutput | StagedProcessOutput | undefined;
             let error: ConversionFileError | undefined;
             try {
-                result = await convert({
-                    signal: encoder.signal,
-                    inputPath: conversionStoragePaths(sid, root).input(fileId),
-                    outputMime: claimed.operation.options.outputMime,
-                    options: {
-                        ...claimed.operation.processingOptions,
-                        limitInputPixels: Math.min(
-                            claimed.operation.processingOptions
-                                .limitInputPixels,
-                            config.maxInputPixels,
+                const converted = await convert(
+                    {
+                        signal: encoder.signal,
+                        inputPath: conversionStoragePaths(sid, root).input(
+                            fileId,
                         ),
-                        maxDimension:
-                            claimed.operation.processingOptions.maxDimension > 0
-                                ? Math.min(
-                                      claimed.operation.processingOptions
-                                          .maxDimension,
-                                      config.maxDimension,
-                                  )
-                                : config.maxDimension,
+                        outputMime: claimed.operation.options.outputMime,
+                        options: {
+                            ...claimed.operation.processingOptions,
+                            limitInputPixels: Math.min(
+                                claimed.operation.processingOptions
+                                    .limitInputPixels,
+                                config.maxInputPixels,
+                            ),
+                            maxDimension:
+                                claimed.operation.processingOptions
+                                    .maxDimension > 0
+                                    ? Math.min(
+                                          claimed.operation.processingOptions
+                                              .maxDimension,
+                                          config.maxDimension,
+                                      )
+                                    : config.maxDimension,
+                        },
+                        timeoutSeconds: Math.max(
+                            1,
+                            Math.min(
+                                3600,
+                                Math.ceil((deadline - beganAt) / 1000),
+                            ),
+                        ),
                     },
-                    timeoutSeconds: Math.max(
-                        1,
-                        Math.min(3600, Math.ceil((deadline - beganAt) / 1000)),
-                    ),
-                });
-            } catch {
-                error = {
-                    type: 'conversion_failed',
-                    message: 'Image conversion failed',
-                };
+                    destination,
+                );
+                if ('stage' in converted) {
+                    if (converted.stage !== destination.stage)
+                        throw new ConversionStorageError(
+                            'Unexpected converted output staging path',
+                        );
+                    staged = converted;
+                } else await destination.reserve(converted.buffer.length);
+                result = converted;
+            } catch (failure) {
+                if (failure instanceof ConversionStorageError) throw failure;
+                error =
+                    failure instanceof ConversionTransitionError &&
+                    failure.type === 'conversion_capacity_exceeded'
+                        ? {
+                              type: 'storage_error',
+                              message:
+                                  'Insufficient storage for converted output',
+                          }
+                        : {
+                              type: 'conversion_failed',
+                              message: 'Image conversion failed',
+                          };
             }
             clock.clearTimeout(timer);
             timer = undefined;
@@ -338,6 +433,18 @@ export function createConversionRuntime(
                 return;
             halt(error, sid);
         } finally {
+            if (staged) {
+                await fs.rm(staged.stage, { force: true }).catch((cause) => {
+                    halt(
+                        new ConversionStorageError(
+                            'Unable to clean staged output',
+                            cause,
+                        ),
+                        sid,
+                    );
+                });
+            }
+            releaseStorage(reservation);
             if (timer) clock.clearTimeout(timer);
             active = null;
             release();
@@ -746,11 +853,11 @@ export function createConversionRuntime(
             );
         if (uploads.size >= config.maxUploads)
             throw new ConversionTransitionError(
-                'conversion_capacity_exceeded',
+                'upload_slots_full',
                 'Too many active uploads',
             );
         const releaseUse = acquireSessionUse(sid);
-        uploads.set(key, 0n);
+        uploads.add(key);
         let released = false;
         let timedOut = false;
         let idle: Timer;
@@ -799,38 +906,15 @@ export function createConversionRuntime(
         return {
             touch,
             assertActive,
-            async reserveStorage(maxStagedBytes: bigint) {
-                assertActive();
-                const disk = await fs
-                    .statfs(root, { bigint: true })
-                    .catch((cause) => {
-                        const error = new ConversionStorageError(
-                            'Unable to inspect upload storage capacity',
-                            cause,
-                        );
-                        halt(error, sid);
-                        throw error;
-                    });
-                assertActive();
-                // Check and reserve synchronously after sampling so two admissions
-                // cannot both claim the same bytes. Hold through transport cleanup.
-                let required = maxStagedBytes + BigInt(config.minFreeBytes);
-                for (const [slot, bytes] of uploads) {
-                    if (slot !== key) required += bytes;
-                }
-                if (disk.bavail * disk.bsize < required)
-                    throw new ConversionTransitionError(
-                        'conversion_capacity_exceeded',
-                        'Insufficient free storage for this upload',
-                    );
-                uploads.set(key, maxStagedBytes);
-            },
+            reserveStorage: (maxStagedBytes: bigint) =>
+                reserveStorage(key, maxStagedBytes, assertActive),
             release() {
                 if (released) return;
                 released = true;
                 clock.clearTimeout(total);
                 clock.clearTimeout(idle);
                 uploads.delete(key);
+                releaseStorage(key);
                 releaseUse();
             },
         };

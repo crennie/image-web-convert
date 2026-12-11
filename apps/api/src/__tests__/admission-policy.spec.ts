@@ -38,6 +38,7 @@ async function start(config: Record<string, string> = {}) {
     if (!address || typeof address === 'string')
         throw new Error('Missing port');
     base = `http://127.0.0.1:${address.port}`;
+    return app;
 }
 
 afterEach(async () => {
@@ -112,18 +113,20 @@ it('shares IPv4 and mapped IPv6 budgets through a trusted proxy', async () => {
 });
 
 it('rejects before JSON parsing and retains CORS on general 429 responses', async () => {
-    await start({
+    const app = await start({
         RATE_LIMIT_MAX: '1',
         CORS_ORIGIN: 'https://convert.example',
     });
+    const parser = vi.spyOn(app.locals, 'parseConversionJson');
     const headers = { Origin: 'https://convert.example' };
     expect((await fetch(base + '/absent', { headers })).status).toBe(404);
-    const denied = await fetch(base + '/api/sessions', {
+    const denied = await fetch(base + '/api/sessions/sid/files/download', {
         method: 'POST',
         headers: { ...headers, 'Content-Type': 'application/json' },
         body: '{',
     });
     expect(denied.status).toBe(429);
+    expect(parser).not.toHaveBeenCalled();
     expect(denied.headers.get('access-control-allow-origin')).toBe(
         headers.Origin,
     );

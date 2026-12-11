@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
 import { isMainThread, Worker, workerData } from 'node:worker_threads';
 import type { ProcessInput } from './services/image.service';
 
@@ -15,6 +15,8 @@ async function encode({ outputMime, options, timeoutSeconds }: ProcessInput) {
         timeoutSeconds,
     );
     writeFileSync(3, JSON.stringify(metadata));
+    // The API reserves the exact encoded size before consuming stdout.
+    closeSync(3);
     await new Promise<void>((resolve, reject) =>
         process.stdout.write(buffer, (error) =>
             error ? reject(error) : resolve(),

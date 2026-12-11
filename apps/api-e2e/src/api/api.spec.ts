@@ -165,6 +165,31 @@ it.each([false, true])(
     },
 );
 
+it('refuses a second storage owner before cleanup and hands ownership over after a crash', async () => {
+    await productionApi();
+    const abandoned = path.join(api.incoming, 'conversion-ABC123');
+    await fs.mkdir(abandoned);
+    const logs = path.join(directory, 'contender-logs');
+    // startApi gives the contender a separate port. A port conflict cannot
+    // stand in for the storage lock, and the owner must keep serving.
+    let contender: TestApi | undefined;
+    try {
+        await expect(
+            startApi(directory, logs).then((started) => (contender = started)),
+        ).rejects.toThrow('Test server exited (1, null)');
+        expect(await fs.readFile(path.join(logs, 'api.log'), 'utf8')).toContain(
+            'EBUSY',
+        );
+        expect((await fs.stat(abandoned)).isDirectory()).toBe(true);
+        expect((await fetch(api.url + '/readyz')).status).toBe(200);
+    } finally {
+        await contender?.stop();
+    }
+    await api.restart(true);
+    expect((await fetch(api.url + '/readyz')).status).toBe(200);
+    await expect(fs.stat(abandoned)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
 it('exits at the shutdown deadline when the local telemetry collector stalls', async () => {
     let received = 0;
     const collector = http.createServer((request) => {
@@ -790,7 +815,7 @@ it('defers expired operation cleanup until active conversion settles', async () 
         },
         { timeout: 10_000, interval: 50 },
     );
-    expect(await fs.readdir(api.storage)).toEqual([]);
+    expect(await fs.readdir(api.storage)).toEqual(['.api-owner.sqlite']);
 });
 
 it('preserves real successful conversions beside decode failures and gates downloads by committed file', async () => {

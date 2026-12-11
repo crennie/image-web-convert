@@ -27,8 +27,10 @@ sequenceDiagram
     loop Ready operations FIFO; files in manifest order
         Worker->>Store: Persist processing state
         Worker->>Encoder: Pass input descriptor and options
-        Encoder-->>Worker: Encoded image and metadata
-        Worker->>Store: Commit file output or failure
+        Encoder-->>Worker: Output metadata and encoded length
+        Worker->>Store: Reserve space for output and commit
+        Encoder-->>Worker: Stream encoded bytes into parent-owned staging
+        Worker->>Store: Verify staged bytes and commit output or failure
     end
     loop While operation is active
         Web->>API: GET /conversions/{id}

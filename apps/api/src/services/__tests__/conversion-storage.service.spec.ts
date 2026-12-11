@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { ReadStream } from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
 import { DEFAULT_SESSION_IMAGE_CONFIG } from '@image-web-convert/schemas';
@@ -884,6 +885,23 @@ describe('per-file commits and recovery', () => {
         },
     );
 
+    it('checks parent-staged contents against the received digest before publishing', async () => {
+        await ready(1);
+        await start();
+        const { buffer, ...metadata } = processed();
+        const stage = locations.staged('stream');
+        await fs.writeFile(stage, buffer, { mode: 0o600 });
+        await expect(
+            store.commitOutput(sid, oid, 'file-0', {
+                ...metadata,
+                stage,
+                fingerprint: { bytes: buffer.length, sha256: '0'.repeat(64) },
+            }),
+        ).rejects.toThrow('Incomplete stored file write');
+        await absent(locations.output('file-0', 'image/webp'));
+        await absent(locations.receipt('file-0'));
+    });
+
     it.each(['short', 'ENOSPC'])(
         'does not publish output after %s staging failure',
         async (failure) => {
@@ -1613,6 +1631,69 @@ describe('per-file commits and recovery', () => {
             });
         },
     );
+
+    it('uses one session snapshot and verifies each requested receipt before expiry', async () => {
+        await ready(2);
+        await start();
+        await store.commitOutput(sid, oid, 'file-0', processed());
+        await start('file-1');
+        await store.commitOutput(sid, oid, 'file-1', processed());
+        const reads = vi.spyOn(fs, 'readFile');
+        const snapshot = await store.read(sid, oid);
+        for (const id of ['file-1', 'file-0']) {
+            expect(
+                (await store.completedOutput(sid, snapshot, id)).meta.id,
+            ).toBe(id);
+            expect(
+                reads.mock.calls.filter(
+                    ([file]) => file === locations.receipt(id),
+                ),
+            ).toHaveLength(1);
+        }
+        expect(
+            reads.mock.calls.filter(([file]) => file === locations.info),
+        ).toHaveLength(1);
+        await expect(
+            store.completedOutput('another-session', snapshot, 'file-0'),
+        ).rejects.toThrow('Session association');
+        clock = new Date(expiry);
+        await expect(
+            store.completedOutput(sid, snapshot, 'file-0'),
+        ).rejects.toMatchObject({ type: 'session_expired' });
+    });
+
+    it('cancels the output hashing stream without classifying cancellation as storage failure', async () => {
+        await ready(1);
+        await start();
+        const output = processed();
+        output.buffer = Buffer.alloc(2 * 1024 * 1024);
+        output.info.sizeBytes = output.buffer.length;
+        const snapshot = await store.commitOutput(sid, oid, 'file-0', output);
+        const controller = new AbortController();
+        let bytesRead = 0;
+        const push = ReadStream.prototype.push;
+        vi.spyOn(ReadStream.prototype, 'push').mockImplementation(function (
+            this: ReadStream,
+            chunk,
+            encoding,
+        ) {
+            if (
+                this.path === locations.output('file-0', 'image/webp') &&
+                Buffer.isBuffer(chunk)
+            ) {
+                bytesRead += chunk.length;
+                controller.abort(new Error('Download cancelled'));
+            }
+            return push.call(this, chunk, encoding);
+        });
+        const failure = await store
+            .completedOutput(sid, snapshot, 'file-0', controller.signal)
+            .catch((err: unknown) => err);
+        expect(bytesRead).toBeGreaterThan(0);
+        expect(bytesRead).toBeLessThan(output.buffer.length);
+        expect(failure).toBe(controller.signal.reason);
+        expect(isStorageIoFailure(failure)).toBe(false);
+    });
 
     it('keeps malformed commit evidence isolated from storage I/O faults', async () => {
         await ready(1);

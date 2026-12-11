@@ -1,6 +1,7 @@
 import { startConversionPolling } from '../api/conversionPolling';
 import {
     createUploadQueue,
+    UploadSlotsFullError,
     uploadConversionFile,
 } from '../api/conversionUploadTransport';
 import {
@@ -123,6 +124,107 @@ describe('polling transport', () => {
 });
 
 describe('bounded uploads', () => {
+    it('pauses both queues on explicit contention and finishes two batches with a single server slot', async () => {
+        vi.useFakeTimers();
+        let occupied = false;
+        const send = vi.fn(async () => {
+            if (occupied) throw new UploadSlotsFullError(2000);
+            occupied = true;
+            await new Promise((resolve) => setTimeout(resolve, 30));
+            occupied = false;
+            return snapshot();
+        });
+        const accepted = vi.fn();
+        const failed = vi.fn();
+        for (const tab of ['a', 'b']) {
+            const queue = createUploadQueue({
+                expiresAt: Date.now() + 60_000,
+                send,
+                accepted,
+                failed,
+                changed: vi.fn(),
+            });
+            for (let i = 0; i < 5; i++) {
+                const id = tab + i;
+                queue.enqueue({
+                    id,
+                    clientId: id,
+                    file: new File(['abc'], 'file.png'),
+                });
+            }
+        }
+        await vi.advanceTimersByTimeAsync(1999);
+        expect(send).toHaveBeenCalledTimes(4);
+        expect(accepted).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(accepted).toHaveBeenCalledTimes(10);
+        expect(failed).not.toHaveBeenCalled();
+    });
+
+    it.each(['stop', 'expire'])(
+        'never resends a waiting upload after %s',
+        async (action) => {
+            vi.useFakeTimers();
+            const send = vi
+                .fn()
+                .mockRejectedValue(new UploadSlotsFullError(5000));
+            const queue = createUploadQueue({
+                expiresAt: Date.now() + 1000,
+                send,
+                accepted: vi.fn(),
+                failed: vi.fn(),
+                changed: vi.fn(),
+            });
+            queue.enqueue({
+                id: 'a',
+                clientId: 'a',
+                file: new File(['abc'], 'file.png'),
+            });
+            await vi.advanceTimersByTimeAsync(0);
+            if (action === 'stop') queue.stop();
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect(send).toHaveBeenCalledOnce();
+        },
+    );
+
+    it.each([
+        ['{"type":"upload_slots_full"}', true],
+        ['{"type":"conversion_capacity_exceeded"}', false],
+        ['{"type":"storage_error"}', false],
+        ['unconfirmed', false],
+    ])(
+        'automatically retries only an explicit refusal before upload admission: %s',
+        async (body, confirmed) => {
+            const xhr = {
+                status: 503,
+                responseText: body,
+                upload: {},
+                open: vi.fn(),
+                setRequestHeader: vi.fn(),
+                getResponseHeader: () => '3',
+                send() {
+                    this.onload?.();
+                },
+                onload: null as (() => void) | null,
+            };
+            vi.stubGlobal(
+                'XMLHttpRequest',
+                vi.fn(function () {
+                    return xhr;
+                }),
+            );
+            const error = await uploadConversionFile(
+                session,
+                'operation',
+                { id: 'a', clientId: 'a', file: new File(['abc'], 'file.png') },
+                new AbortController().signal,
+                vi.fn(),
+            ).catch((reason: unknown) => reason);
+            expect(error instanceof UploadSlotsFullError).toBe(confirmed);
+            expect(error).toMatchObject({ status: 503, retryAfterMs: 3000 });
+        },
+    );
+
     it('enforces two transfers, resets retries, aborts active and stops admission', async () => {
         const pending = [
             deferred<ApiConversionOperation>(),
@@ -137,6 +239,7 @@ describe('bounded uploads', () => {
         const changed = vi.fn();
         const failed = vi.fn();
         const queue = createUploadQueue({
+            expiresAt: Date.now() + 60_000,
             send,
             changed,
             failed,

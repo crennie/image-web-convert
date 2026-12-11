@@ -26,9 +26,13 @@ import {
         // Recovery and scheduler ownership must precede accepting requests.
         const { recoverConversionRequestStaging } =
             await import('./controllers/conversion-upload.http.js');
-        const { UPLOAD_TMP_DIR } = await import('./services/storage.paths.js');
+        const { UPLOAD_DIR, UPLOAD_TMP_DIR } =
+            await import('./services/storage.paths.js');
+        const { ownStorageForProcess } =
+            await import('./services/storage-ownership.js');
         const { checkImageWorkerInstallation } =
             await import('./services/image-worker.service.js');
+        await ownStorageForProcess(UPLOAD_DIR);
         await checkImageWorkerInstallation();
         await recoverConversionRequestStaging(UPLOAD_TMP_DIR);
         await conversions.start();

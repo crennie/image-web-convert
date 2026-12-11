@@ -1,19 +1,28 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, open } from 'node:fs/promises';
+import fs from 'node:fs/promises';
 import path from 'node:path';
-import { Readable } from 'node:stream';
+import { PassThrough, type Readable } from 'node:stream';
 import {
     ImageMimeTypeSchema,
     OutputMimeTypeSchema,
 } from '@image-web-convert/schemas';
 import { z } from 'zod';
-import type { ProcessInput, ProcessOutput } from './image.service';
+import type {
+    OutputDestination,
+    ProcessInput,
+    ProcessOutput,
+    StagedProcessOutput,
+} from './image.service';
+import { ConversionStorageIoError } from './conversion-storage.service';
+import { ConversionTransitionError } from './conversions.service';
 
 const maxOutputBytes = 128 * 1024 * 1024;
 export async function checkImageWorkerInstallation(): Promise<void> {
-    await access(path.join(__dirname, 'image-worker.js'), constants.R_OK);
-    if (process.platform === 'linux') await access('/bin/sh', constants.X_OK);
+    await fs.access(path.join(__dirname, 'image-worker.js'), constants.R_OK);
+    if (process.platform === 'linux')
+        await fs.access('/bin/sh', constants.X_OK);
 }
 
 const positiveInteger = z.number().int().positive();
@@ -47,10 +56,81 @@ async function collect(stream: Readable, limit: number): Promise<Buffer> {
     return Buffer.concat(chunks, bytes);
 }
 
+async function stagingIO<T>(action: () => Promise<T>): Promise<T> {
+    try {
+        return await action();
+    } catch (cause) {
+        if (
+            ['ENOSPC', 'EDQUOT'].includes(
+                (cause as NodeJS.ErrnoException).code ?? '',
+            )
+        )
+            throw new ConversionTransitionError(
+                'conversion_capacity_exceeded',
+                'Insufficient storage for converted output',
+            );
+        throw new ConversionStorageIoError(
+            'Unable to stage converted output',
+            cause,
+        );
+    }
+}
+
+async function stageOutput(
+    stream: Readable,
+    declaredBytes: number,
+    destination: OutputDestination,
+    signal?: AbortSignal,
+) {
+    await destination.reserve(declaredBytes);
+    signal?.throwIfAborted();
+    const handle = await stagingIO(() =>
+        fs.open(destination.stage, 'wx', 0o600),
+    );
+    try {
+        try {
+            let bytes = 0;
+            const hash = createHash('sha256');
+            for await (const chunk of stream) {
+                signal?.throwIfAborted();
+                bytes += chunk.length;
+                if (bytes > declaredBytes)
+                    throw new Error('Oversized encoder result');
+                await stagingIO(() => handle.writeFile(chunk));
+                hash.update(chunk);
+            }
+            if (bytes !== declaredBytes)
+                throw new Error('Incomplete encoder result');
+            await stagingIO(() => handle.sync());
+            return { bytes, sha256: hash.digest('hex') };
+        } finally {
+            await stagingIO(() => handle.close());
+        }
+    } catch (error) {
+        await fs.unlink(destination.stage).catch((cause) => {
+            throw new ConversionStorageIoError(
+                'Unable to discard partial output',
+                cause,
+            );
+        });
+        throw error;
+    }
+}
+
+export function runImageWorker(
+    input: ProcessInput,
+    entry?: string,
+): Promise<ProcessOutput>;
+export function runImageWorker(
+    input: ProcessInput,
+    entry: string | undefined,
+    destination: OutputDestination,
+): Promise<StagedProcessOutput>;
 export async function runImageWorker(
     input: ProcessInput,
     entry = path.join(__dirname, 'image-worker.js'),
-): Promise<ProcessOutput> {
+    destination?: OutputDestination,
+): Promise<ProcessOutput | StagedProcessOutput> {
     const {
         inputPath,
         signal,
@@ -58,7 +138,7 @@ export async function runImageWorker(
         options,
         timeoutSeconds = 120,
     } = input;
-    const source = await open(
+    const source = await fs.open(
         inputPath,
         constants.O_RDONLY |
             (constants.O_NOFOLLOW ?? 0) |
@@ -109,6 +189,16 @@ export async function runImageWorker(
                 stdio: [source.fd, 'pipe', 'ignore', 'pipe', 'pipe'],
             },
         );
+        // Attach immediately: Node drains otherwise unread child pipes on exit.
+        // This bounded stream backpressures stdout while the parent inspects
+        // metadata and waits for the disk reservation.
+        const stdout = child.stdout as Readable;
+        const stream = new PassThrough();
+        stdout.pipe(stream);
+        stdout.on('error', (cause) => stream.destroy(cause));
+        stream.on('error', () => {
+            // Keep an early pipe error for the async iterator during admission.
+        });
         (child.stdio[4] as Readable).resume();
         const abort = () => {
             child.kill('SIGKILL');
@@ -122,18 +212,14 @@ export async function runImageWorker(
             child.once('close', (code) => resolve(failed ? null : code));
         });
         signal?.addEventListener('abort', abort, { once: true });
+        let staged = false;
         try {
-            const [status, buffer, raw] = await Promise.all([
-                closed,
-                collect(child.stdout as Readable, maxOutputBytes),
-                collect(child.stdio[3] as Readable, 4096),
-            ]);
+            const raw = await collect(child.stdio[3] as Readable, 4096);
             signal?.throwIfAborted();
-            if (status !== 0) throw new Error('Encoder failed');
+            if (!raw.length) throw new Error('Encoder failed');
             const meta = metadataSchema.parse(JSON.parse(raw.toString('utf8')));
             if (
                 meta.outputMime !== outputMime ||
-                meta.info.sizeBytes !== buffer.length ||
                 (options?.maxDimension &&
                     Math.max(meta.info.width, meta.info.height) >
                         options.maxDimension) ||
@@ -142,10 +228,40 @@ export async function runImageWorker(
                         options.limitInputPixels)
             )
                 throw new Error('Invalid encoder result');
-            return { ...meta, buffer };
+            const size = meta.info.sizeBytes;
+            let result: ProcessOutput | StagedProcessOutput;
+            if (destination) {
+                const fingerprint = await stageOutput(
+                    stream,
+                    size,
+                    destination,
+                    signal,
+                );
+                staged = true;
+                result = { ...meta, stage: destination.stage, fingerprint };
+            } else {
+                const buffer = await collect(stream, size);
+                if (buffer.length !== size)
+                    throw new Error('Incomplete encoder result');
+                result = { ...meta, buffer };
+            }
+            if ((await closed) !== 0) throw new Error('Encoder failed');
+            signal?.throwIfAborted();
+            return result;
+        } catch (error) {
+            if (staged && destination)
+                await fs.unlink(destination.stage).catch((cause) => {
+                    throw new ConversionStorageIoError(
+                        'Unable to discard encoder output',
+                        cause,
+                    );
+                });
+            throw error;
         } finally {
             signal?.removeEventListener('abort', abort);
             if (child.exitCode === null && child.signalCode === null) abort();
+            stdout.destroy();
+            stream.destroy();
             // On an oversized or interrupted result, release the runtime's
             // worker lease only after the child and its pipes have closed.
             await closed;

@@ -237,6 +237,7 @@ export class ConversionController {
             if (!this.state.operation) throw new Error('Mismatched session');
             this.observe();
             this.queue = createUploadQueue({
+                expiresAt: Date.parse(operation.expiresAt),
                 send: (task, signal, progress) =>
                     this.services.uploadConversionFile(
                         session,

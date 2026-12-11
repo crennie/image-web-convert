@@ -61,9 +61,12 @@ NODE_ENV=production HOST=127.0.0.1 PORT=4200 ./node_modules/.bin/react-router-se
 
 The API binds all interfaces; **block direct access to port 4201** with the
 host firewall or an equivalent network boundary. The SSR process is bound to
-loopback in this example. Keep one API process per storage root: admission,
-conversion scheduling, and download leases are process-local. Do not run
-multiple API replicas over a shared volume.
+loopback in this example. Each API process requires a private local storage root.
+Node's built-in SQLite holds an exclusive lock on `.api-owner.sqlite` there
+before cleanup or recovery. A second process targeting the same root exits at
+startup. Leave the lock file in place across restarts. The operating system
+releases the lock when its owner exits, including after a crash.
+When upgrading from a version that predates the lock, stop the old API first.
 
 Check `curl --fail http://127.0.0.1:4201/readyz` for `{ "status": "ready" }`
 after startup and `curl --fail http://127.0.0.1:4200/conversion` for the SSR
@@ -119,8 +122,9 @@ active work and downloads release their leases.
 
 The default limits are 20 files, 20 MB per file, 500 MB declared per manifest,
 two uploads and one encoder. Uploads stream into the session's private staging
-directory. Keep enough free space for retained outputs and the 64 MiB default
-upload reserve. For the private profile, start with the existing 2 GiB RAM
+directory. Uploads and converted files share a free-space check that leaves a
+64 MiB reserve by default. Allow additional space for retained results, other
+writers and filesystem overhead. For the private profile, start with the existing 2 GiB RAM
 recommendation and measure combined API and child usage on your host.
 
 Ship the entire API build, including `image-worker.js`. The API passes each

@@ -1,22 +1,25 @@
-import { Router } from 'express';
+import { Router, type Request, type Response } from 'express';
 import {
     ApiDownloadFilesRequestSchema,
     ConversionIdSchema,
 } from '@image-web-convert/schemas';
 import {
-    authorizeConversion,
+    requireAuthorizedConversion,
     conversionHandler,
     conversionParam,
     conversionRuntime,
 } from '../controllers/conversions.http';
 import { ConversionTransitionError } from '../services/conversions.service';
-import { requireJson } from '../controllers/request.http';
+import { parseConversionJson, requireJson } from '../controllers/request.http';
 import {
     resolveFilesByIds,
     archiveDownloadHeaders,
+    archiveSlotAvailable,
     writeZip,
     ArchiveClientAbortError,
     acquireArchiveSlot,
+    ARCHIVE_TIMEOUT_MS,
+    ArchiveLimitError,
 } from '../services/files.service';
 
 // File routes serve only outputs committed by the current conversion operation.
@@ -33,55 +36,90 @@ router.use('/:fileId', (req, res, next) => {
     }
     next();
 });
-router.use(
-    conversionHandler(async (req, res, next) => {
-        if (!(await authorizeConversion(req, res))) return;
-        const runtime = conversionRuntime(req);
-        const sid = conversionParam(req, 'sid');
-        const record = await runtime.read(sid);
-        // The session router owns the response lease, including during lookup.
-        if (res.destroyed) return;
-        res.locals.conversionOperationId = record.operation.id;
-        next();
-    }),
-);
-const operationRouter = Router({ mergeParams: true });
-// The middleware above authenticates and selects the current operation.
-router.use((req, res, next) =>
-    res.locals.conversionOperationId ? operationRouter(req, res, next) : next(),
-);
+router.use(requireAuthorizedConversion);
 
-async function committed(
-    req: import('express').Request,
-    oid: string,
-    id: string,
+function sendArchiveBusy(
+    res: Response,
+    message = 'Too many active archive downloads',
 ) {
-    if (!ConversionIdSchema.safeParse(id).success) return null;
-    try {
-        return (
-            await conversionRuntime(req).completedOutput(
-                conversionParam(req, 'sid'),
-                oid,
-                id,
-            )
-        ).meta;
-    } catch (error) {
-        if (
-            error instanceof ConversionTransitionError &&
-            error.type === 'file_not_found'
-        )
-            return null;
-        throw error;
-    }
+    res.status(503).json({ type: 'archive_busy', message });
 }
-operationRouter.get(
+
+function downloadHandler(
+    handle: (req: Request, res: Response, signal: AbortSignal) => Promise<void>,
+    timeoutMs?: number,
+) {
+    return conversionHandler(async (req, res) => {
+        if (res.destroyed) return;
+        const controller = new AbortController();
+        const disconnected = () => {
+            if (!res.writableFinished)
+                controller.abort(new ArchiveClientAbortError());
+        };
+        res.once('close', disconnected);
+        const timer =
+            timeoutMs === undefined
+                ? undefined
+                : setTimeout(
+                      () =>
+                          controller.abort(
+                              new ArchiveLimitError(
+                                  'Archive download timed out',
+                              ),
+                          ),
+                      timeoutMs,
+                  ).unref();
+        try {
+            await handle(req, res, controller.signal);
+        } catch (error) {
+            if (error instanceof ArchiveClientAbortError) return;
+            if (!res.headersSent) {
+                res.removeHeader('Content-Disposition');
+                res.removeHeader('Content-Type');
+            }
+            if (error instanceof ArchiveLimitError) {
+                if (res.headersSent) res.destroy();
+                else sendArchiveBusy(res, error.message);
+                return;
+            }
+            throw error;
+        } finally {
+            if (timer) clearTimeout(timer);
+            res.off('close', disconnected);
+        }
+    });
+}
+
+async function committedReader(req: Request, signal: AbortSignal) {
+    const runtime = conversionRuntime(req);
+    const sid = conversionParam(req, 'sid');
+    const record = await runtime.read(sid, undefined, signal);
+    signal.throwIfAborted();
+    return async (sessionId: string, id: string) => {
+        try {
+            return (
+                await runtime.completedOutput(sessionId, record, id, signal)
+            ).meta;
+        } catch (error) {
+            if (
+                error instanceof ConversionTransitionError &&
+                error.type === 'file_not_found'
+            )
+                return null;
+            throw error;
+        }
+    };
+}
+
+router.get(
     '/:fileId/meta',
-    conversionHandler(async (req, res) => {
-        const meta = await committed(
-            req,
-            res.locals.conversionOperationId,
+    downloadHandler(async (req, res, signal) => {
+        const read = await committedReader(req, signal);
+        const meta = await read(
+            conversionParam(req, 'sid'),
             conversionParam(req, 'fileId'),
         );
+        signal.throwIfAborted();
         if (!meta)
             throw new ConversionTransitionError(
                 'file_not_found',
@@ -90,14 +128,16 @@ operationRouter.get(
         res.json(meta);
     }),
 );
-operationRouter.get(
+router.get(
     '/:fileId',
-    conversionHandler(async (req, res) => {
+    downloadHandler(async (req, res, signal) => {
         const { found } = await resolveFilesByIds(
             conversionParam(req, 'sid'),
             [conversionParam(req, 'fileId')],
-            (_sid, id) => committed(req, res.locals.conversionOperationId, id),
+            await committedReader(req, signal),
+            signal,
         );
+        signal.throwIfAborted();
         if (!found.length)
             throw new ConversionTransitionError(
                 'file_not_found',
@@ -105,7 +145,6 @@ operationRouter.get(
             );
         res.setHeader('Content-Type', found[0].contentType);
         res.setHeader('Content-Disposition', found[0].contentDisposition);
-        // Await actual send completion; the response lease also covers early close.
         await new Promise<void>((resolve, reject) =>
             res.sendFile(found[0].absPath, (error) =>
                 error ? reject(error) : resolve(),
@@ -113,35 +152,34 @@ operationRouter.get(
         );
     }),
 );
-operationRouter.post(
+
+router.post(
     '/download',
-    conversionHandler(async (req, res) => {
+    (req, res, next) => {
+        // Check capacity before consuming JSON, then claim atomically after validation.
+        if (archiveSlotAvailable()) parseConversionJson(req, res, next);
+        else sendArchiveBusy(res);
+    },
+    downloadHandler(async (req, res, signal) => {
         const parsed = ApiDownloadFilesRequestSchema.safeParse(req.body);
-        if (
-            !parsed.success ||
-            parsed.data.ids.some(
-                (id) => !ConversionIdSchema.safeParse(id).success,
-            )
-        )
+        if (!parsed.success)
             throw new ConversionTransitionError(
                 'invalid_request',
                 'Body must include { ids: string[] }',
             );
         const releaseArchive = acquireArchiveSlot();
         if (!releaseArchive) {
-            res.status(503).json({
-                type: 'archive_busy',
-                message: 'Too many active archive downloads',
-            });
+            sendArchiveBusy(res);
             return;
         }
         try {
             const { found, missing } = await resolveFilesByIds(
                 conversionParam(req, 'sid'),
                 parsed.data.ids,
-                (_sid, id) =>
-                    committed(req, res.locals.conversionOperationId, id),
+                await committedReader(req, signal),
+                signal,
             );
+            signal.throwIfAborted();
             if (!found.length)
                 throw new ConversionTransitionError(
                     'file_not_found',
@@ -154,20 +192,10 @@ operationRouter.post(
             );
             res.setHeader('Content-Type', headers.contentType);
             res.setHeader('Content-Disposition', headers.contentDisposition);
-            try {
-                await writeZip(res, found);
-            } catch (error) {
-                if (!(error instanceof ArchiveClientAbortError)) {
-                    if (!res.headersSent) {
-                        res.removeHeader('Content-Disposition');
-                        res.removeHeader('Content-Type');
-                    }
-                    throw error;
-                }
-            }
+            await writeZip(res, found, signal);
         } finally {
             releaseArchive();
         }
-    }),
+    }, ARCHIVE_TIMEOUT_MS),
 );
 export default router;

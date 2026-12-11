@@ -39,6 +39,16 @@ export type ProcessOutput = {
     };
 };
 
+export type StagedProcessOutput = Omit<ProcessOutput, 'buffer'> & {
+    stage: string;
+    fingerprint: { bytes: number; sha256: string };
+};
+
+export type OutputDestination = {
+    stage: string;
+    reserve: (bytes: number) => Promise<void>;
+};
+
 /**
  * Process a temp image file to given output format with PII-stripping and sRGB normalization.
  * Notes:

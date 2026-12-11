@@ -41,10 +41,13 @@ export function sendConversionError(res: Response, error: unknown) {
             conversion_conflict: 409,
             stale_file_upload: 409,
             upload_in_progress: 409,
+            upload_slots_full: 503,
             conversion_capacity_exceeded: 503,
             upload_limit_exceeded: 413,
         };
         const status = statuses[error.type] ?? 400;
+        if (error.type === 'upload_slots_full')
+            res.setHeader('Retry-After', '1');
         return res
             .status(status)
             .json({ type: error.type, message: error.message });
@@ -89,3 +92,9 @@ export async function authorizeConversion(req: Request, res: Response) {
     }
     return auth.info;
 }
+
+export const requireAuthorizedConversion = conversionHandler(
+    async (req, res, next) => {
+        if (await authorizeConversion(req, res)) next();
+    },
+);

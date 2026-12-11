@@ -6,8 +6,11 @@ import {
     upload,
     cancel,
 } from '../controllers/conversions.controller';
-import { conversionHandler } from '../controllers/conversions.http';
-import { requireJson } from '../controllers/request.http';
+import {
+    conversionHandler,
+    requireAuthorizedConversion,
+} from '../controllers/conversions.http';
+import { parseConversionJson, requireJson } from '../controllers/request.http';
 
 export default function createConversionsRouter(): Router {
     const router = Router({ mergeParams: true });
@@ -22,7 +25,13 @@ export default function createConversionsRouter(): Router {
             message: 'Too many status requests; retry shortly',
         },
     });
-    router.post('/', requireJson, conversionHandler(create));
+    router.post(
+        '/',
+        requireJson,
+        requireAuthorizedConversion,
+        parseConversionJson,
+        conversionHandler(create),
+    );
     router.get('/:operationId', polling, conversionHandler(show));
     router.put('/:operationId/files/:fileId', conversionHandler(upload));
     router.post('/:operationId/cancel', conversionHandler(cancel));

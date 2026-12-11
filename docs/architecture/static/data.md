@@ -1,6 +1,6 @@
 # Data and Persistence
 
-Each session has a directory under `UPLOAD_DIR` (default `data/uploads`). Creating a session writes its record. Creating a conversion adds the operation record and directories for inputs, staging and receipts. [Storage paths](../../../apps/api/src/services/storage.paths.ts) · [Record schemas](../../../apps/api/src/services/conversion-storage.schema.ts)
+The API holds an exclusive lock on `UPLOAD_DIR/.api-owner.sqlite` for its lifetime. Each session has a separate directory under `UPLOAD_DIR` (default `data/uploads`). Creating a conversion adds its operation record and directories for inputs, staging and receipts. [Ownership](../../../apps/api/src/services/storage-ownership.ts) · [Storage paths](../../../apps/api/src/services/storage.paths.ts) · [Record schemas](../../../apps/api/src/services/conversion-storage.schema.ts)
 
 | Within the session directory         | Contents                                                                                                                        |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |

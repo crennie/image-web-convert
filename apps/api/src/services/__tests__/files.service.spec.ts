@@ -1,4 +1,5 @@
-import fs from 'node:fs';
+import fs from 'node:fs/promises';
+import type { Stats } from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { Writable } from 'node:stream';
@@ -81,9 +82,9 @@ const makeMeta = (
 describe('resolveFilesByIds', () => {
     beforeEach(() => {
         vi.resetAllMocks();
-        vi.spyOn(fs, 'lstatSync').mockReturnValue({
+        vi.spyOn(fs, 'lstat').mockResolvedValue({
             isFile: () => true,
-        } as fs.Stats);
+        } as Stats);
     });
 
     it('returns found with all computed fields and missing for absent ids', async () => {
@@ -102,7 +103,7 @@ describe('resolveFilesByIds', () => {
         );
 
         // For extra safety, mark one existing file as missing on disk
-        (fs.lstatSync as unknown as MockInstance).mockImplementation(
+        (fs.lstat as unknown as MockInstance).mockImplementation(
             (p: string) => {
                 if (String(p).includes('a2.webp'))
                     throw Object.assign(new Error('missing'), {
@@ -143,7 +144,7 @@ describe('resolveFilesByIds', () => {
         pathForStoredMock.mockImplementation(
             (_sid: string, stored: string) => `/abs/${stored}`,
         );
-        (fs.lstatSync as unknown as MockInstance).mockReturnValue({
+        (fs.lstat as unknown as MockInstance).mockReturnValue({
             isFile: () => true,
         });
 
@@ -337,6 +338,18 @@ describe('writeZip', () => {
         );
         expect(archiveApi.pipe).not.toHaveBeenCalled();
         expect(archiveApi.finalize).not.toHaveBeenCalled();
+        clean(stream);
+    });
+
+    it('stops an in-progress archive on the request verification deadline', async () => {
+        const controller = new AbortController();
+        const stream = output();
+        archiveApi.finalize.mockReturnValue(new Promise<void>(() => undefined));
+        const reason = new ArchiveLimitError('Archive download timed out');
+        const pending = writeZip(stream, [entry()], controller.signal);
+        controller.abort(reason);
+        await expect(pending).rejects.toBe(reason);
+        expect(archiveApi.abort).toHaveBeenCalledOnce();
         clean(stream);
     });
 

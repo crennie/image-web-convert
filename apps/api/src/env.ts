@@ -33,7 +33,6 @@ const EnvSchema = z.object({
     PORT: z.coerce.number().int().positive().default(4201),
 
     BODY_LIMIT_JSON: bodyLimit.default('2mb'),
-    BODY_LIMIT_URLENCODED: bodyLimit.default('2mb'),
     RATE_LIMIT_WINDOW_MS: z.coerce
         .number()
         .int()

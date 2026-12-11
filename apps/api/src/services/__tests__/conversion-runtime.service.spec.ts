@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { setTimeout as realDelay } from 'node:timers/promises';
 import { DEFAULT_SESSION_IMAGE_CONFIG } from '@image-web-convert/schemas';
@@ -574,7 +575,7 @@ describe('backend conversion scheduling', () => {
         });
         await rt.start();
         await rt.whenIdle();
-        expect(convert).toHaveBeenCalledWith(
+        expect(convert.mock.calls[0][0]).toEqual(
             expect.objectContaining({
                 options: expect.objectContaining({
                     limitInputPixels: 100,
@@ -895,6 +896,199 @@ describe('cancellation, deadlines, and cleanup ownership', () => {
 });
 
 describe('admission and runtime lifecycle', () => {
+    it.each([false, true])(
+        'cleans parent-owned output staging after publication or integrity failure (corrupt=%s)',
+        async (corrupt) => {
+            const operation = await seed('session-a', 1);
+            const rt = runtime({
+                convert: async (_input, { stage, reserve }) => {
+                    const { buffer, ...meta } = result();
+                    await reserve(buffer.length);
+                    await fs.writeFile(
+                        stage,
+                        corrupt ? Buffer.alloc(buffer.length) : buffer,
+                        { mode: 0o600, flag: 'wx' },
+                    );
+                    return {
+                        ...meta,
+                        stage,
+                        fingerprint: {
+                            bytes: buffer.length,
+                            sha256: createHash('sha256')
+                                .update(buffer)
+                                .digest('hex'),
+                        },
+                    };
+                },
+            });
+            await rt.start();
+            await rt.whenIdle();
+            const paths = conversionStoragePaths('session-a', root);
+            expect(await fs.readdir(paths.staging)).toEqual([]);
+            expect(rt.isReady()).toBe(!corrupt);
+            if (corrupt) {
+                await expect(
+                    fs.stat(paths.receipt('file-0')),
+                ).rejects.toMatchObject({ code: 'ENOENT' });
+                expect(
+                    (await store.read('session-a', operation.id)).operation
+                        .files[0].status,
+                ).toBe('processing');
+            } else {
+                await expect(
+                    store.completedOutput('session-a', operation.id, 'file-0'),
+                ).resolves.toBeDefined();
+            }
+        },
+    );
+
+    it('faults on a failed free-space query before publication and leaves the accepted input for recovery', async () => {
+        const operation = await seed('session-a', 1);
+        vi.spyOn(fs, 'statfs').mockRejectedValue(
+            Object.assign(new Error('disk'), { code: 'EIO' }),
+        );
+        const rt = runtime();
+        await rt.start();
+        await rt.whenIdle();
+        expect(rt.isReady()).toBe(false);
+        expect(
+            (await store.read('session-a', operation.id)).operation.files[0]
+                .status,
+        ).toBe('processing');
+        await expect(
+            fs.stat(conversionStoragePaths('session-a', root).input('file-0')),
+        ).resolves.toBeDefined();
+    });
+
+    it('resamples disk availability if an earlier writer finishes while statfs is pending', async () => {
+        const rt = runtime({ config: { ...config, minFreeBytes: 100 } });
+        await rt.start();
+        await rt.whenIdle();
+        const disk = await fs.statfs(root, { bigint: true });
+        const oldSample = { ...disk, bsize: 1n, bavail: 180n };
+        const newSample = { ...oldSample, bavail: 110n };
+        const delayed = deferred<typeof disk>();
+        const query = vi
+            .spyOn(fs, 'statfs')
+            .mockResolvedValueOnce(oldSample)
+            .mockReturnValueOnce(delayed.promise)
+            .mockResolvedValue(newSample);
+        const first = rt.beginUpload('session-a', 'first', expiresAt, vi.fn());
+        const second = rt.beginUpload(
+            'session-b',
+            'second',
+            expiresAt,
+            vi.fn(),
+        );
+        try {
+            await first.reserveStorage(70n);
+            const next = second.reserveStorage(60n);
+            first.release();
+            delayed.resolve(oldSample);
+            await expect(next).rejects.toMatchObject({
+                type: 'conversion_capacity_exceeded',
+            });
+            expect(query).toHaveBeenCalledTimes(3);
+            expect(rt.isReady()).toBe(true);
+        } finally {
+            first.release();
+            second.release();
+        }
+    });
+
+    it('keeps siblings and readiness when a concurrent upload leaves too little space for output', async () => {
+        const operation = await seed('session-a', 3);
+        const middle = hold();
+        let calls = 0;
+        const rt = runtime({
+            convert: async () => (++calls === 2 ? middle.promise : result()),
+        });
+        await rt.start();
+        await eventually(() => calls === 2);
+        const upload = rt.beginUpload(
+            'session-b',
+            'upload',
+            expiresAt,
+            vi.fn(),
+        );
+        const disk = await fs.statfs(root, { bigint: true });
+        const sample = vi.spyOn(fs, 'statfs').mockResolvedValue({
+            ...disk,
+            bsize: 1n,
+            bavail: BigInt(config.minFreeBytes) + 100000n,
+        });
+        await upload.reserveStorage(50000n);
+        const failed = store.commitFailure.bind(store);
+        vi.spyOn(store, 'commitFailure').mockImplementationOnce(
+            async (...args) => {
+                const record = await failed(...args);
+                upload.release();
+                return record;
+            },
+        );
+        middle.resolve(result());
+        await rt.whenIdle();
+        const { files } = (await store.read('session-a', operation.id))
+            .operation;
+        expect(files.map((file) => file.status)).toEqual([
+            'completed',
+            'failed',
+            'completed',
+        ]);
+        expect(files[1]).toMatchObject({
+            error: {
+                type: 'storage_error',
+                message: 'Insufficient storage for converted output',
+            },
+        });
+        expect(rt.isReady()).toBe(true);
+        await expect(
+            store.completedOutput('session-a', operation.id, 'file-0'),
+        ).resolves.toBeDefined();
+        expect(
+            await fs.readdir(conversionStoragePaths('session-a', root).staging),
+        ).toEqual([]);
+        sample.mockRestore();
+    });
+
+    it('protects pending output and metadata from uploads through publication', async () => {
+        await seed('session-a', 1);
+        const gate = deferred<void>();
+        const publish = store.commitOutput.bind(store);
+        const commit = vi
+            .spyOn(store, 'commitOutput')
+            .mockImplementationOnce(async (...args) => {
+                await gate.promise;
+                return publish(...args);
+            });
+        const rt = runtime();
+        await rt.start();
+        await eventually(() => commit.mock.calls.length > 0);
+        const upload = rt.beginUpload(
+            'session-b',
+            'upload',
+            expiresAt,
+            vi.fn(),
+        );
+        const disk = await fs.statfs(root, { bigint: true });
+        vi.spyOn(fs, 'statfs').mockResolvedValue({
+            ...disk,
+            bsize: 1n,
+            bavail: BigInt(config.minFreeBytes) + 100000n,
+        });
+        try {
+            await expect(upload.reserveStorage(50000n)).rejects.toMatchObject({
+                type: 'conversion_capacity_exceeded',
+            });
+            gate.resolve();
+            await rt.whenIdle();
+            await upload.reserveStorage(50000n);
+        } finally {
+            gate.resolve();
+            upload.release();
+        }
+    });
+
     it('holds disk reservations across concurrent uploads until release', async () => {
         const rt = runtime({ config: { ...config, minFreeBytes: 100 } });
         await rt.start();

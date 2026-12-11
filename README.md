@@ -112,10 +112,11 @@ Operation creation owns a process-local session claim, reads current persisted
 session state, and serializes admission. Matching intent retries reuse the existing
 operation; a different intent returns HTTP 409 `conversion_conflict`. Upload claims
 are per file slot: a second active upload to that slot returns HTTP 409
-`upload_in_progress` before multipart staging. Sibling slots and other sessions
-remain independent within the configured capacity limits. Upload claims release after
-transport settlement and temporary-file cleanup; a timeout alone does not free
-capacity. These guarantees apply to one API process, not distributed workers.
+`upload_in_progress` before multipart staging. When every upload slot is occupied,
+the API returns HTTP 503 `upload_slots_full` with `Retry-After`. The browser
+pauses the batch, then resumes one upload at a time until completion or session
+expiry. An uncertain acknowledgement still requires a status check before retry.
+Upload claims release after transport settlement and temporary-file cleanup.
 
 ZIPs preserve requested file order and use unique entry names, including when
 original names already contain suffixes such as `(2)`. If some requested IDs have
@@ -131,7 +132,10 @@ Session, operation and file route IDs use the same 1–128 character alphabet as
 ZIP requests accept 1–32 distinct IDs (each 1–128 ASCII letters, digits, `_`, or
 `-`) and an optional archive name of at most 128 characters. Invalid requests
 return HTTP 400. At most two archives run per API process; excess requests get
-HTTP 503 `archive_busy` before file lookup. Each stream has a 30-second deadline.
+HTTP 503 `archive_busy` before file lookup. One 30-second deadline covers
+operation lookup, member verification and streaming. Verification uses one
+operation snapshot per ZIP and checks every requested completed file's receipt
+and digest. A disconnect interrupts the active hash read.
 Names in ZIP entries and download headers are bounded and sanitized; the HTTP
 header provides an ASCII fallback and a UTF-8 filename.
 
@@ -177,25 +181,25 @@ file/count/aggregate-byte limits returns HTTP 413 `upload_limit_exceeded`.
 The active conversion screen displays the server-provided expiry deadline in
 the browser's local time.
 
-| Environment variable                        | Default     | Meaning                                                                                                        |
-| ------------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------- |
-| `SESSION_TTL_MINUTES`                       | 15          | Fixed session lifetime                                                                                         |
-| `SESSION_MAX_FILES`                         | 20          | Files per manifest                                                                                             |
-| `SESSION_PER_FILE_BYTES`                    | 20000000    | Bytes per file                                                                                                 |
-| `SESSION_MAX_TOTAL_BYTES`                   | 500000000   | Total declared bytes per manifest                                                                              |
-| `CONVERSION_MAX_OPERATIONS`                 | 3           | Concurrent nonterminal operations admitted                                                                     |
-| `CONVERSION_MAX_UPLOADS`                    | 2           | Concurrent upload transports across the process                                                                |
-| `CONVERSION_MIN_FREE_BYTES`                 | 67108864    | Free-space reserve on the upload volume after accounting for active uploads                                    |
-| `CONVERSION_UPLOAD_IDLE_MS`                 | 60000       | Upload inactivity deadline                                                                                     |
-| `CONVERSION_UPLOAD_TOTAL_MS`                | 300000      | Total upload deadline                                                                                          |
-| `CONVERSION_FILE_TIMEOUT_MS`                | 120000      | Per-file wall deadline for the encoder child                                                                   |
-| `CONVERSION_SWEEP_INTERVAL_MS`              | 1000        | Background discovery/expiry sweep interval                                                                     |
-| `CONVERSION_SHUTDOWN_GRACE_MS`              | 10000       | Process shutdown grace period                                                                                  |
-| `CONVERSION_MAX_INPUT_PIXELS`               | 20000000    | Input pixel ceiling, including HEIC header preflight                                                           |
-| `CONVERSION_MAX_DIMENSION`                  | 8192        | Maximum output dimension                                                                                       |
-| `RATE_LIMIT_MAX` / `RATE_LIMIT_WINDOW_MS`   | 100 / 60000 | General request budget per IP                                                                                  |
-| `TRUSTED_PROXY_IPS`                         | empty       | Comma-separated IP addresses of immediate trusted reverse proxies; forwarded IP headers are ignored by default |
-| `BODY_LIMIT_JSON` / `BODY_LIMIT_URLENCODED` | 2mb / 2mb   | Maximum parsed request body size; positive byte counts with optional `b`, `kb`, `mb`, or `gb` suffixes         |
+| Environment variable                      | Default     | Meaning                                                                                                        |
+| ----------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------- |
+| `SESSION_TTL_MINUTES`                     | 15          | Fixed session lifetime                                                                                         |
+| `SESSION_MAX_FILES`                       | 20          | Files per manifest                                                                                             |
+| `SESSION_PER_FILE_BYTES`                  | 20000000    | Bytes per file                                                                                                 |
+| `SESSION_MAX_TOTAL_BYTES`                 | 500000000   | Total declared bytes per manifest                                                                              |
+| `CONVERSION_MAX_OPERATIONS`               | 3           | Concurrent nonterminal operations admitted                                                                     |
+| `CONVERSION_MAX_UPLOADS`                  | 2           | Concurrent upload transports across the process                                                                |
+| `CONVERSION_MIN_FREE_BYTES`               | 67108864    | Minimum free space on the volume after reservations for uploads and encoded output                             |
+| `CONVERSION_UPLOAD_IDLE_MS`               | 60000       | Upload inactivity deadline                                                                                     |
+| `CONVERSION_UPLOAD_TOTAL_MS`              | 300000      | Total upload deadline                                                                                          |
+| `CONVERSION_FILE_TIMEOUT_MS`              | 120000      | Per-file wall deadline for the encoder child                                                                   |
+| `CONVERSION_SWEEP_INTERVAL_MS`            | 1000        | Background discovery/expiry sweep interval                                                                     |
+| `CONVERSION_SHUTDOWN_GRACE_MS`            | 10000       | Process shutdown grace period                                                                                  |
+| `CONVERSION_MAX_INPUT_PIXELS`             | 20000000    | Input pixel ceiling, including HEIC header preflight                                                           |
+| `CONVERSION_MAX_DIMENSION`                | 8192        | Maximum output dimension                                                                                       |
+| `RATE_LIMIT_MAX` / `RATE_LIMIT_WINDOW_MS` | 100 / 60000 | General request budget per IP                                                                                  |
+| `TRUSTED_PROXY_IPS`                       | empty       | Comma-separated IP addresses of immediate trusted reverse proxies; forwarded IP headers are ignored by default |
+| `BODY_LIMIT_JSON`                         | 2mb         | Maximum JSON body for manifest creation and ZIP requests, with optional `b`, `kb`, `mb` or `gb` suffixes       |
 
 Session creation has a separate three-per-minute/IP limit. Operation status
 polling has a separate 240-per-minute/IP budget and does not consume the general
@@ -218,18 +222,19 @@ fail startup.
 Each admitted upload streams into private staging on the durable volume. The
 receiver hashes and counts the single file as it arrives and permits up to
 64 KiB of multipart overhead beyond the declared length. Before reading the
-body, admission samples available disk space and accounts for the declared
-sizes of live uploads plus their framing allowances. Insufficient headroom returns HTTP 503
-`conversion_capacity_exceeded`. Reservations last through cleanup. Size the
-reserve for other writers, converted outputs and filesystem overhead.
+body, admission checks available space against reservations for uploads and
+encoded output. Insufficient upload space returns HTTP 503
+`conversion_capacity_exceeded`. Before staging a converted file, the API
+reserves its encoded size and room for commit records. If space is insufficient,
+the file reports a storage error and completed siblings remain available.
 
-Operation creation and ZIP download requests require `Content-Type: application/json`;
-unsupported media types return HTTP 415. Malformed parsed bodies return HTTP 400
+Only manifest creation and ZIP requests parse JSON, after session authentication.
+They require `Content-Type: application/json`. Unsupported media types,
+including URL-encoded forms, return HTTP 415. Malformed JSON returns HTTP 400
 `INVALID_BODY`, oversized bodies return HTTP 413 `PAYLOAD_TOO_LARGE`, and
 unsupported body encodings return HTTP 415 `UNSUPPORTED_BODY`. These parser
-errors use `{ "error": { "code", "message" } }`; operation validation retains
-its existing `{ "type", "message" }` response. URL-encoded input is size-limited
-but is not accepted for operation creation or ZIP downloads.
+errors use `{ "error": { "code", "message" } }`. Operation validation uses
+`{ "type", "message" }`. Existing configurations can drop `BODY_LIMIT_URLENCODED`.
 
 The API runs each encoder in a separate child and terminates it at the earlier
 of the file deadline and session expiry. The scheduler releases the slot after
@@ -249,7 +254,8 @@ relative to the API working directory. Give one API process exclusive use of
 both paths. The [data view](docs/architecture/static/data.md) maps each stored
 artifact to its role in upload acceptance, downloads and recovery.
 
-On startup, the API cleans abandoned conversion request staging and recovers
+On startup, the API acquires an exclusive filesystem lock in
+`UPLOAD_DIR/.api-owner.sqlite`, then cleans abandoned request staging and recovers
 operations before listening and reporting ready. Valid committed output survives;
 a file interrupted without a valid commit becomes `processing_interrupted`, and
 valid remaining uploads can continue without browser polling. Invalid session

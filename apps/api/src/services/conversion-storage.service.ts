@@ -28,7 +28,7 @@ import {
     type Fingerprint,
     type StoredConversion,
 } from './conversion-storage.schema';
-import type { ProcessOutput } from './image.service';
+import type { ProcessOutput, StagedProcessOutput } from './image.service';
 
 // Shared across store instances in this process, never a distributed lock.
 const mutations = new Map<string, Promise<void>>();
@@ -136,10 +136,25 @@ function invalidStoragePath(error: unknown): boolean {
     );
 }
 
-async function readCommitArtifact<T>(action: () => Promise<T>): Promise<T> {
+// Node streams and readFile wrap signal.reason in an AbortError. Propagate
+// only that cancellation, keeping unrelated filesystem faults observable.
+function rethrowCancellation(error: unknown, signal?: AbortSignal): void {
+    if (
+        signal?.aborted &&
+        (error === signal.reason ||
+            (error instanceof Error && error.name === 'AbortError'))
+    )
+        throw signal.reason;
+}
+
+async function readCommitArtifact<T>(
+    action: () => Promise<T>,
+    signal?: AbortSignal,
+): Promise<T> {
     try {
         return await action();
     } catch (error) {
+        rethrowCancellation(error, signal);
         if (error instanceof ConversionStorageError) throw error;
         if (missing(error) || invalidStoragePath(error))
             throw new ConversionStorageError(
@@ -251,13 +266,16 @@ async function ensurePrivateStoredFiles(directory: string): Promise<void> {
     }
 }
 
-async function fingerprint(target: string): Promise<Fingerprint> {
+async function fingerprint(
+    target: string,
+    signal?: AbortSignal,
+): Promise<Fingerprint> {
     const stat = await fs.lstat(target);
     if (!stat.isFile())
         throw new ConversionStorageError('Expected a regular stored file');
     const hash = createHash('sha256');
     let bytes = 0;
-    for await (const chunk of createReadStream(target)) {
+    for await (const chunk of createReadStream(target, { signal })) {
         bytes += chunk.length;
         hash.update(chunk);
     }
@@ -368,6 +386,7 @@ export function createConversionStorage(
     async function read(
         sid: string,
         operationId?: string,
+        signal?: AbortSignal,
     ): Promise<StoredConversion> {
         const location = paths(sid);
         if (operationId) ConversionIdSchema.parse(operationId);
@@ -379,8 +398,12 @@ export function createConversionStorage(
             const info = await fs.lstat(location.info);
             if (!info.isFile())
                 throw new ConversionStorageError('Invalid operation record');
-            raw = await fs.readFile(location.info, 'utf8');
+            raw = await fs.readFile(location.info, {
+                encoding: 'utf8',
+                signal,
+            });
         } catch (error) {
+            rethrowCancellation(error, signal);
             if (missing(error))
                 throw new ConversionTransitionError(
                     'operation_not_found',
@@ -768,7 +791,7 @@ export function createConversionStorage(
     function makeOutput(
         operation: ConversionOperation,
         fileId: string,
-        processed: ProcessOutput,
+        processed: ProcessOutput | StagedProcessOutput,
     ): ConversionOutput {
         const file = operation.files.find(
             (candidate) => candidate.id === fileId,
@@ -778,7 +801,11 @@ export function createConversionStorage(
                 'conversion_conflict',
                 'File is not processing',
             );
-        if (processed.info.sizeBytes !== processed.buffer.length)
+        const size =
+            'buffer' in processed
+                ? processed.buffer.length
+                : processed.fingerprint.bytes;
+        if (processed.info.sizeBytes !== size)
             throw new ConversionStorageError(
                 'Converted buffer size differs from metadata',
             );
@@ -798,7 +825,7 @@ export function createConversionStorage(
                 output: {
                     storedName: `${fileId}.${MIME_TO_EXT[operation.options.outputMime][0]}`,
                     mime: processed.outputMime,
-                    sizeBytes: processed.buffer.length,
+                    sizeBytes: size,
                     width: processed.info.width,
                     height: processed.info.height,
                     hasAlpha: processed.inputMeta.hasAlpha ?? false,
@@ -811,15 +838,20 @@ export function createConversionStorage(
         };
     }
 
-    /** Conversion already settled before calling. Buffer staging is outside the
-     * mutation lock; final lifecycle checks and publication are serialized. */
+    /** Verify staged bytes before the serialized lifecycle checks and publication. */
     async function commitOutput(
         sid: string,
         operationId: string,
         fileId: string,
-        processed: ProcessOutput,
+        processed: ProcessOutput | StagedProcessOutput,
     ): Promise<StoredConversion> {
         const location = paths(sid);
+        const staged = 'stage' in processed;
+        const stage = staged ? processed.stage : location.staged(secureId());
+        if (staged && stage !== location.staged(path.basename(stage)))
+            throw new ConversionStorageError(
+                'Invalid converted output staging path',
+            );
         const key = location.receipt(fileId);
         if (outputClaims.has(key))
             throw new ConversionTransitionError(
@@ -827,7 +859,6 @@ export function createConversionStorage(
                 'File commit already in progress',
             );
         outputClaims.add(key);
-        const stage = location.staged(secureId());
         let primaryFailure: unknown;
         try {
             const initial = await mutationBase(sid, operationId);
@@ -835,9 +866,16 @@ export function createConversionStorage(
             // Validate slot/MIME/metadata before touching final artifact paths.
             finishConversionFile(initial.operation, fileId, { output }, now());
             const digest = await publishFilesystem(
-                () => writeExact(stage, processed.buffer),
+                () =>
+                    staged
+                        ? fingerprint(stage)
+                        : writeExact(stage, processed.buffer),
                 'Unable to stage output',
             );
+            if (staged && !isDeepStrictEqual(digest, processed.fingerprint))
+                throw new ConversionStorageIoError(
+                    'Incomplete stored file write',
+                );
             const committed = await serialized(location.info, async () => {
                 const latest = await read(sid, operationId);
                 await pendingCommit(latest);
@@ -898,10 +936,11 @@ export function createConversionStorage(
         } finally {
             outputClaims.delete(key);
             try {
-                await publishFilesystem(
-                    () => removeIfPresent(stage),
-                    'Unable to clean output staging',
-                );
+                if (!staged)
+                    await publishFilesystem(
+                        () => removeIfPresent(stage),
+                        'Unable to clean output staging',
+                    );
             } catch (error) {
                 if (
                     primaryFailure === undefined ||
@@ -934,6 +973,7 @@ export function createConversionStorage(
     async function verifiedCommit(
         record: StoredConversion,
         fileId: string,
+        signal?: AbortSignal,
     ): Promise<ConversionCommit | null> {
         const operation = record.operation;
         const location = paths(operation.sessionId);
@@ -945,8 +985,12 @@ export function createConversionStorage(
             const receipt = await fs.lstat(location.receipt(fileId));
             if (!receipt.isFile())
                 throw new ConversionStorageError('Invalid commit receipt');
-            raw = await fs.readFile(location.receipt(fileId), 'utf8');
+            raw = await fs.readFile(location.receipt(fileId), {
+                encoding: 'utf8',
+                signal,
+            });
         } catch (error) {
+            rethrowCancellation(error, signal);
             if (missing(error)) return null;
             if (error instanceof ConversionStorageError) throw error;
             if (invalidStoragePath(error))
@@ -984,15 +1028,23 @@ export function createConversionStorage(
                 throw new Error('Invalid output metadata file');
             const meta = UploadMetaSchema.parse(
                 JSON.parse(
-                    await readCommitArtifact(() =>
-                        fs.readFile(location.meta(fileId), 'utf8'),
+                    await readCommitArtifact(
+                        () =>
+                            fs.readFile(location.meta(fileId), {
+                                encoding: 'utf8',
+                                signal,
+                            }),
+                        signal,
                     ),
                 ),
             );
-            const digest = await readCommitArtifact(() =>
-                fingerprint(
-                    location.output(fileId, operation.options.outputMime),
-                ),
+            const digest = await readCommitArtifact(
+                () =>
+                    fingerprint(
+                        location.output(fileId, operation.options.outputMime),
+                        signal,
+                    ),
+                signal,
             );
             if (
                 !isDeepStrictEqual(meta, commit.output.meta) ||
@@ -1001,6 +1053,7 @@ export function createConversionStorage(
                 throw new Error('Commit artifacts do not match receipt');
             return commit;
         } catch (error) {
+            rethrowCancellation(error, signal);
             if (error instanceof ConversionStorageIoError) throw error;
             throw new ConversionStorageError(
                 'Invalid file commit evidence',
@@ -1012,10 +1065,17 @@ export function createConversionStorage(
     /** Only committed state plus verified artifacts are eligible for downloads. */
     async function completedOutput(
         sid: string,
-        operationId: string,
+        operation: string | StoredConversion,
         fileId: string,
+        signal?: AbortSignal,
     ): Promise<ConversionOutput> {
-        const record = await read(sid, operationId);
+        signal?.throwIfAborted();
+        const record =
+            typeof operation === 'string'
+                ? await read(sid, operation, signal)
+                : operation;
+        if (record.operation.sessionId !== sid)
+            throw new ConversionStorageError('Session association mismatch');
         if (now().getTime() >= new Date(record.operation.expiresAt).getTime())
             throw new ConversionTransitionError(
                 'session_expired',
@@ -1029,7 +1089,8 @@ export function createConversionStorage(
                 'file_not_found',
                 'No committed output for this slot',
             );
-        const commit = await verifiedCommit(record, fileId);
+        const commit = await verifiedCommit(record, fileId, signal);
+        signal?.throwIfAborted();
         if (!commit || !isDeepStrictEqual(commit.output, file.output))
             throw new ConversionStorageError(
                 'Completed file is missing valid commit evidence',
