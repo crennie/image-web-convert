@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { createSession } from '../controllers/sessions.controller';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 
 const sessionsRouter: Router = Router();
 

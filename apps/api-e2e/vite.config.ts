@@ -1,15 +1,10 @@
 /// <reference types='vitest' />
 import { defineConfig } from 'vitest/config';
-import { nxViteTsPaths } from '@nx/vite/plugins/nx-tsconfig-paths.plugin';
 
 export default defineConfig(() => ({
     root: import.meta.dirname,
     cacheDir: '../../node_modules/.vite/apps/api-e2e',
-    plugins: [nxViteTsPaths()],
-    // Uncomment this if you are using workers.
-    // worker: {
-    //  plugins: [ nxViteTsPaths() ],
-    // },
+    resolve: { tsconfigPaths: true },
     test: {
         name: '@image-web-convert/api-e2e',
         watch: false,

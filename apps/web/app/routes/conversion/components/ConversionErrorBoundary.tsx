@@ -5,10 +5,16 @@ export function ConversionErrorBoundary({
     error,
     resetErrorBoundary,
 }: FallbackProps) {
+    const message =
+        error && typeof error === 'object' && 'message' in error
+            ? error.message
+            : error;
     return (
         <div role="alert">
             <p>Something went wrong:</p>
-            <div className="text-lg text-destructive">{error.message}</div>
+            {typeof message === 'string' && (
+                <div className="text-lg text-destructive">{message}</div>
+            )}
             <Button
                 variant="primary"
                 className="mt-4"

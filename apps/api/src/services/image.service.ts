@@ -6,7 +6,7 @@ import convert from 'heic-convert';
 import { ALLOWED_IMAGE_MIME, OutputMimeType } from '@image-web-convert/schemas';
 
 // file path or in-memory buffer when adding intermediary conversions (e.g. heic-convert)
-type SharpSource = string | ArrayBuffer;
+type SharpSource = string | Uint8Array;
 
 export type ProcessInput = {
     inputPath: string; // absolute path to temp file
@@ -84,12 +84,7 @@ export async function processImageToMimeType({
         ) {
             throw new Error('Image dimensions exceed the input pixel limit');
         }
-        const buf = await fs.readFile(inputPath);
-        const buffer = new Uint8Array(
-            buf.buffer,
-            buf.byteOffset,
-            buf.byteLength,
-        ) as unknown as ArrayBufferLike;
+        const buffer = await fs.readFile(inputPath);
         try {
             sharpInput = await convert({
                 buffer,
