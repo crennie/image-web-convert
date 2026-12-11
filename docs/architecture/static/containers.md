@@ -1,20 +1,14 @@
-# Containers
-
-**Scope:** Image Web Convert. The filesystem is shown as a data store because its ownership and durability affect runtime behavior.
+# Runtime Containers
 
 ```mermaid
 flowchart LR
-    person["Person converting images"]
-    web["Web application<br/>React Router / browser workflow"]
-    api["API process<br/>Express / conversion scheduler / Sharp"]
-    disk[("Local filesystem<br/>Sessions, inputs, outputs, commit evidence")]
-
-    person -->|Selects files, starts work, downloads| web
-    web -->|HTTP(S) /api: sessions, manifests, uploads, status, cancellation, downloads| api
-    api -->|Reads and writes session and conversion records, image files| disk
-    api -->|Returns authoritative snapshots and completed files| web
+    web["React Router SSR server"] -->|Delivers HTML and client assets| browser["Hydrated browser application"]
+    browser -->|Session creation and authenticated conversion requests| api["Express API and scheduler"]
+    api -->|Returns snapshots and streams downloads| browser
+    api -->|Passes input and receives result| child["Short-lived encoder child"]
+    api -->|Reads and writes session records and files| disk[("Local filesystem")]
 ```
 
-The web application owns selected browser files, upload byte progress, polling, and presentation. The API owns admission, session bearer-token checks, state transitions, conversion scheduling, and downloads. Shared Zod schemas define the boundary contracts; `libs/ui`, `libs/node-shared`, and `libs/observability` are libraries, not separate runtime containers.
+The SSR server renders the document and sets its security headers. After hydration, the browser keeps the bearer token and references to selected files in memory, tracks upload progress, polls the API, and saves downloads. Refreshing the page loses access to the batch. [SSR entry](../../../apps/web/app/entry.server.tsx) · [Session provider](../../../libs/ui/src/lib/session/SessionContext.tsx) · [Conversion controller](../../../apps/web/app/routes/conversion/conversionController.ts)
 
-The API's scheduler and storage claims are process-local. A deployment must give one persistent API process exclusive ownership of its storage root. See [deployment](deployment.md) and the [API component view](components/api.md).
+One API process owns admission, authorization, conversion scheduling, file publication, and expiry. Both applications use the contracts in `libs/schemas`. The API's [components](components/api.md), [data model](data.md), and [deployment](deployment.md) describe the boundaries in detail.

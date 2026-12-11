@@ -1,14 +1,15 @@
 # Image Web Convert
 
-Image Web Convert converts images to WebP, JPEG, PNG, or AVIF in a browser. It is
-intended for private, single-process self-hosting. The Express API stores
-short-lived conversion sessions on disk; the React Router app shows progress and
-downloads completed images.
+Image Web Convert lets you upload images from a browser and download WebP, JPEG,
+PNG, or AVIF results. One Express API process converts the images and stores
+short-lived sessions on disk. The React Router app shows progress and serves as
+the download interface. The supported deployment is a private, trusted host.
 
 For a production install, follow the [self-host guide](docs/self-host.md). See
 the [architecture documentation](docs/architecture/README.md) for system
-boundaries and design decisions. The [private release candidate record](docs/release-candidate.md)
-lists validated versions, automated evidence, and rollback steps.
+boundaries and design decisions. The [performance and security review](docs/reviews/performance-and-security.md)
+lists priorities and measurements. The [private release candidate record](docs/release-candidate.md)
+records the versions tested for that candidate and its rollback procedure.
 
 ## Try it locally
 
@@ -21,10 +22,10 @@ NX_SKIP_NATIVE_FILE_CACHE=true NX_DAEMON=false npm run dev
 
 Open <http://localhost:4200/conversion>, choose images and an output format,
 then select **Start conversion**. Download individual completed images or a ZIP
-before the session expires. The browser must stay open while work is in progress;
-refreshing the page does not restore access to its session. The local API listens
-on port 4201. The validated host is Linux ARM64; other platforms need their own
-native-codec and filesystem check.
+before the session expires. Keep the tab open until you have saved the results.
+The API runs the conversion, but refreshing the page loses the browser's session
+token. The local API listens on port 4201. The private release candidate was
+validated on Linux ARM64.
 
 ![Selected synthetic images in the desktop conversion screen](docs/screenshots/selection-desktop.png)
 
@@ -33,11 +34,7 @@ views, capture details, and mobile screenshots.
 
 ## Setup and development
 
-Use the commands above to start development. The frontend runs at
-`http://localhost:4200`; the API defaults to port 4201. Run commands from the
-repository root.
-
-The usual validation commands are:
+Run validation from the repository root.
 
 ```sh
 NX_SKIP_NATIVE_FILE_CACHE=true NX_DAEMON=false npm run lint
@@ -68,10 +65,11 @@ outer proxy that generates its own HTML errors. The API sets
 `Cache-Control: private, no-store` on `/api` responses before request parsing,
 so authenticated JSON, images, archives, and errors share the same cache policy.
 
-Set `API_PROXY_TARGET` when the local API process is available at a different
-origin. Set `VITE_API_URL` at frontend build time only when a deployment exposes
-the API at a different browser-facing base URL; cross-origin deployments must
-also configure the API's `CORS_ORIGIN` appropriately.
+Set `API_PROXY_TARGET` to change Vite's upstream. In production, keep the
+browser-facing API on the page's origin. The SSR policy sets `connect-src 'self'`,
+so a cross-origin `VITE_API_URL` is blocked even if the API allows the origin
+through CORS. The browser reads `VITE_API_URL` at build time and defaults to
+`/api`.
 
 ## Repository layout
 
@@ -88,11 +86,6 @@ also configure the API's `CORS_ORIGIN` appropriately.
   Node, and telemetry code.
 
 ## Conversion lifecycle
-
-The API owns each conversion operation and runs as one persistent Node process
-for local, single-user use. It uses filesystem persistence and an in-process
-scheduler; multiple API processes must not share the storage root. The completed
-migration is recorded in [the implementation plan](docs/plans/asynchronous-conversions.md).
 
 1. The browser creates a short-lived session and a fixed manifest: filenames,
    declared byte sizes, client IDs, and output MIME. Each session owns one operation;
@@ -132,6 +125,9 @@ resolution fails the archive rather than silently dropping that entry. Archive
 errors before streaming are returned as HTTP errors; after headers are sent the
 response is closed. Client aborts stop pending archive work.
 
+JPEG and WebP entries use ZIP STORE. PNG and AVIF entries use DEFLATE.
+Session, operation and file route IDs use the same 1–128 character alphabet as ZIP IDs.
+
 ZIP requests accept 1–32 distinct IDs (each 1–128 ASCII letters, digits, `_`, or
 `-`) and an optional archive name of at most 128 characters. Invalid requests
 return HTTP 400. At most two archives run per API process; excess requests get
@@ -161,22 +157,15 @@ Delivery is not guaranteed: if it never arrives, the backend continues processin
 or expires the operation independently. Credentials are not persisted for browser
 recovery, and refreshing/reopening a tab is not a resume feature.
 
-The synchronous `POST /api/sessions/:sid/uploads` endpoint is retired and returns
-404 without staging or converting files. Its backend upload modules have been
-removed. The old sealed-session metadata, file, and ZIP read fallback is also
-retired; file URLs serve only outputs committed by a current conversion operation.
-Existing legacy files remain on disk until session expiry cleanup; code retirement
-does not delete them immediately. The unmounted legacy conversion page and its
-upload hook have been removed; shared legacy UI components, cosmetic progress,
-and contracts remain. The active route reports actual network upload
-bytes and backend file states; it does not report a measured encoding percentage.
+The retired `POST /api/sessions/:sid/uploads` endpoint and sealed-session
+download fallback return 404. Existing legacy files are reclaimed at session
+expiry. The browser displays network upload bytes and per-file conversion states.
 
 Conversion uses the first frame of animated inputs, applies EXIF orientation,
 normalizes to sRGB, and omits source metadata from outputs. Transparent pixels
 become white when converting to JPEG. HEIC decoding errors fail the file rather
 than retrying through another decoder. The configured input pixel ceiling is
-checked before HEIC raster decode and during Sharp processing. HEIC native
-header inspection and raster decode are not hard isolated from the API process.
+checked before HEIC raster decode and during Sharp processing in a child process.
 HEIC inputs with alpha use a PNG intermediate so alpha survives non-JPEG output.
 
 ## Limits, deadlines, and storage
@@ -196,9 +185,10 @@ the browser's local time.
 | `SESSION_MAX_TOTAL_BYTES`                   | 500000000   | Total declared bytes per manifest                                                                              |
 | `CONVERSION_MAX_OPERATIONS`                 | 3           | Concurrent nonterminal operations admitted                                                                     |
 | `CONVERSION_MAX_UPLOADS`                    | 2           | Concurrent upload transports across the process                                                                |
+| `CONVERSION_MIN_FREE_BYTES`                 | 67108864    | Free-space reserve on the upload volume after accounting for active uploads                                    |
 | `CONVERSION_UPLOAD_IDLE_MS`                 | 60000       | Upload inactivity deadline                                                                                     |
 | `CONVERSION_UPLOAD_TOTAL_MS`                | 300000      | Total upload deadline                                                                                          |
-| `CONVERSION_FILE_TIMEOUT_MS`                | 120000      | Cooperative per-file conversion deadline                                                                       |
+| `CONVERSION_FILE_TIMEOUT_MS`                | 120000      | Per-file wall deadline for the encoder child                                                                   |
 | `CONVERSION_SWEEP_INTERVAL_MS`              | 1000        | Background discovery/expiry sweep interval                                                                     |
 | `CONVERSION_SHUTDOWN_GRACE_MS`              | 10000       | Process shutdown grace period                                                                                  |
 | `CONVERSION_MAX_INPUT_PIXELS`               | 20000000    | Input pixel ceiling, including HEIC header preflight                                                           |
@@ -225,9 +215,13 @@ Restrict direct access to the API from untrusted networks, and avoid listing an
 address shared with untrusted clients. Invalid proxy IPs and rate-limit values
 fail startup.
 
-Multipart staging limits the body to declared file bytes plus
-64 KiB of framing. The bounded multipart decoder buffers the body, so memory use
-scales with file size and upload concurrency.
+Each admitted upload streams into private staging on the durable volume. The
+receiver hashes and counts the single file as it arrives and permits up to
+64 KiB of multipart overhead beyond the declared length. Before reading the
+body, admission samples available disk space and accounts for the declared
+sizes of live uploads plus their framing allowances. Insufficient headroom returns HTTP 503
+`conversion_capacity_exceeded`. Reservations last through cleanup. Size the
+reserve for other writers, converted outputs and filesystem overhead.
 
 Operation creation and ZIP download requests require `Content-Type: application/json`;
 unsupported media types return HTTP 415. Malformed parsed bodies return HTTP 400
@@ -237,40 +231,23 @@ errors use `{ "error": { "code", "message" } }`; operation validation retains
 its existing `{ "type", "message" }` response. URL-encoded input is size-limited
 but is not accepted for operation creation or ZIP downloads.
 
-Deadlines do not guarantee interruption of native code. Sharp's timeout covers
-libvips processing, excluding thread-pool waiting; the runtime also checks elapsed
-time when work settles. Timed-out conversions retain the worker slot and input
-until their invocation settles, and late results are discarded. HEIC preprocessing
-can allocate decoded pixels and synchronously encode after its dimension preflight;
-the pixel ceiling and Sharp timeout do not hard bound native memory/CPU use. Hard
-wall-clock termination would require separate process isolation, which this app
-does not implement.
+The API runs each encoder in a separate child and terminates it at the earlier
+of the file deadline and session expiry. The scheduler releases the slot after
+the child closes. The API alone validates results and publishes them. A user
+cancellation still allows the active file to finish. See the [self-host
+guide](docs/self-host.md) for the encoder's host requirements and limits.
 
-For the supported single-process self-host profile, reserve **2 GiB of RAM for
-the API process** and retain the 20 MP input default unless the host is measured
-again. `node tools/measure-image-budget.mjs` runs two fixed fixtures in separate
-child processes, each with a 30-second deadline; the parent kills only that
-child if it stalls. In two runs on Linux aarch64, Node 22.22.0 and Sharp
-0.35.5, the 12 MP HEIC fixture took 1.86–2.66 seconds and reached 377–381 MiB
-peak RSS; a generated 20 MP PNG took 0.26–0.32 seconds and reached 179–185 MiB.
-These are cold-process observations, not worst-case memory or latency
-guarantees. Other codecs, profiles, frame counts, and inputs can use more.
-Monitor RSS and keep uploads
-private to trusted users. **Untrusted public image uploads are unsupported**
-until PF-20 decides on process isolation or a narrower enforced input policy.
+For private self-hosting, start with **2 GiB of RAM for the API and its encoder** and
+retain the 20 MP ceiling unless measured on the target host. Actual memory
+use depends on the codec, input and concurrent uploads. See the [fixture
+measurements and reproduction commands](docs/reviews/performance-and-security.md#fixture-measurements).
+The [public-host decision](docs/plans/project-finalization.md#pf-20--public-host-readiness-decision-and-gate-public-deferred)
+covers the work required before accepting untrusted uploads.
 
-Storage paths are centralized in `apps/api/src/services/storage.paths.ts`; session
-persistence and conversion storage share those helpers. `UPLOAD_DIR` defaults to
-`data/uploads` relative to the API process working directory. Each operation
-session directory contains `session.info.json`, the durable `conversion.info.json` operation, accepted inputs
-under `inputs/`, and committed images with `<file-id>.json` metadata sidecars.
-Internal `.conversion-staging/` and `.conversion-commits/` directories support
-per-file crash consistency. `UPLOAD_TMP_DIR` defaults to `data/tmp` relative to the
-process working directory and holds incomplete request bodies.
-Rejected/disconnected request staging is removed, leaving interrupted slots
-retryable. Committed outputs from other files are never rolled back because a
-sibling fails. Uncommitted output staging is removed after an attempt; interrupted
-publication is reconciled from durable receipts on restart before serving results.
+`UPLOAD_DIR` defaults to `data/uploads` and `UPLOAD_TMP_DIR` to `data/tmp`,
+relative to the API working directory. Give one API process exclusive use of
+both paths. The [data view](docs/architecture/static/data.md) maps each stored
+artifact to its role in upload acceptance, downloads and recovery.
 
 On startup, the API cleans abandoned conversion request staging and recovers
 operations before listening and reporting ready. Valid committed output survives;
@@ -386,13 +363,14 @@ configuration (`VITE_API_URL` unset); do not build these tests against an extern
 API URL.
 
 GitHub Actions and `npm run ci:hook` require real API E2E and both browser targets.
-The separate weekly dependency audit checks the lockfile without installing or
-running packages. Any high or critical production advisory fails the job. The
-full-tooling audit allows only the reviewed advisory IDs in
-`tools/audit-exceptions.json`; new, resolved, or expired exceptions fail. The
-current exception owner and review date are recorded there. Audit JSON stays in
-the runner's temporary directory and is not uploaded as an artifact. Dependabot
-checks npm, GitHub Actions, and the devcontainer's first Node base image weekly;
+The dependency audit runs weekly, on relevant pull requests and on manual
+dispatch. It builds the pruned API artifact and audits three scopes against
+their lockfile hashes: the full workspace, its production dependencies and the
+pruned API's production dependencies. Policy rejects severe production
+findings and unreviewed high or critical development advisories. Reports stay
+in the runner's temporary directory.
+
+Dependabot checks npm, GitHub Actions, and the devcontainer's first Node base image weekly;
 major updates remain separate for review. A Node base-image update also needs
 the devcontainer version checks updated before its build can pass. Maintainers
 must review branch-protection and private security-reporting settings in GitHub;

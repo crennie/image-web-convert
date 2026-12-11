@@ -8,7 +8,8 @@ sequenceDiagram
     participant Web as Browser application
     participant API as Express API
     participant Store as Local filesystem
-    participant Worker as In-process scheduler / encoder
+    participant Worker as API scheduler
+    participant Encoder as Encoder child
 
     Person->>Web: Choose files and output format
     Web->>API: POST /api/sessions
@@ -25,7 +26,8 @@ sequenceDiagram
     API->>Worker: Wake when all slots are accepted or permanently failed
     loop Ready operations FIFO; files in manifest order
         Worker->>Store: Persist processing state
-        Worker->>Worker: Decode and convert image
+        Worker->>Encoder: Pass input descriptor and options
+        Encoder-->>Worker: Encoded image and metadata
         Worker->>Store: Commit file output or failure
     end
     loop While operation is active

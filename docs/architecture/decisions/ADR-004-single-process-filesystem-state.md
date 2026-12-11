@@ -16,7 +16,7 @@ One API process owns a storage root and an in-process scheduler. The API persist
 - Deployment must preserve the storage root across API restarts and must not run multiple API processes against the same root.
 - Filesystem storage avoids operating a database or queue for this scope, but does not provide one atomic transaction across all artifacts.
 - Recovery and readiness are part of API startup. Commit receipts and fingerprints add I/O and storage work in exchange for independently recoverable files.
-- In-process claims and scheduling do not provide cross-process coordination or hard termination of native encoding work.
+- Claims and scheduling are process-local. The current API terminates its own encoder child at a deadline.
 
 ## Alternatives
 

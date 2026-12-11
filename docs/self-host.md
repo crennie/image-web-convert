@@ -40,8 +40,8 @@ that restarts on failure.
 ## Start the processes
 
 Create private, persistent paths outside the checkout's build outputs. These
-example paths are local to the host; choose a location with enough space for
-accepted inputs, converted outputs, temporary bodies, and logs.
+example paths are local to the host. Allow space for incoming uploads,
+accepted inputs, converted outputs and logs.
 
 ```sh
 mkdir -p data/uploads data/tmp logs
@@ -71,8 +71,8 @@ page. `/healthz` reports liveness; `/readyz` stays unavailable during startup
 recovery or a fatal storage fault. Send `SIGTERM` to the API for shutdown; it
 stops new work and drains within `CONVERSION_SHUTDOWN_GRACE_MS` (10 seconds by
 default). Restarting the same single process reconciles interrupted work from
-disk. Keep `data/uploads` across restarts; clearing `data/tmp` manually is not
-needed because startup removes abandoned request staging.
+disk. Keep `data/uploads` across restarts. Startup also cleans abandoned request
+directories left in `data/tmp` by older versions.
 
 ## Route the browser through one origin
 
@@ -102,9 +102,9 @@ defaults to disabled because the browser uses the same origin.
 Leave `TRUSTED_PROXY_IPS` empty for this trusted local setup unless accurate
 client-IP rate limits through the proxy are needed. If enabled, list only the
 exact API-facing proxy peer addresses and make that proxy replace or append the
-real client address to `X-Forwarded-For`; keep direct API access blocked. A
-cross-origin browser deployment instead requires `VITE_API_URL` **at build
-time** and a matching `CORS_ORIGIN`, as described in the [README](../README.md#api-url-configuration).
+real client address to `X-Forwarded-For`. Keep direct API access blocked. Leave
+`VITE_API_URL` unset when building for this proxy. The SSR page permits API
+connections to its own origin. See [API URL configuration](../README.md#api-url-configuration).
 
 ## Convert and operate
 
@@ -117,15 +117,27 @@ tab; keep the page open until downloads finish. The default session lifetime is
 empty, and legacy session directories are removed by the background sweep once
 active work and downloads release their leases.
 
-The API defaults to 20 files, 20 MB per file, 500 MB declared total, two
-concurrent uploads and one active conversion. Its multipart decoder buffers
-each bounded upload. Reserve **2 GiB RAM for the API** with the default 20 MP
-input ceiling; this is an operating recommendation, not a hard native decoder
-limit. HEIC preprocessing and Sharp work can still consume memory and CPU before
-cooperative timeouts settle. See [limits, deadlines, and
-storage](../README.md#limits-deadlines-and-storage) for every environment
-setting and [resource measurements](../README.md#limits-deadlines-and-storage)
-for the measured fixtures. The API also accepts `APP_VERSION` (health output),
+The default limits are 20 files, 20 MB per file, 500 MB declared per manifest,
+two uploads and one encoder. Uploads stream into the session's private staging
+directory. Keep enough free space for retained outputs and the 64 MiB default
+upload reserve. For the private profile, start with the existing 2 GiB RAM
+recommendation and measure combined API and child usage on your host.
+
+Ship the entire API build, including `image-worker.js`. The API passes each
+child a read-only input descriptor and accepts up to 128 MiB of encoded output.
+On Linux, the launcher uses `/bin/sh` resource limits for a 2 GiB virtual
+address space, a CPU-time budget based on the remaining deadline, and disabled
+core dumps. The child has a 256 MiB V8 old-space limit. The parent enforces
+the wall deadline. Where available, Linux `setpriv` prevents privilege gains
+and asks the kernel to kill the child on parent death. Otherwise a supervisor
+inside the child monitors a pipe to the API while a separate thread decodes.
+Other operating systems use that supervisor and lack the Linux native resource
+limits. Run the service as an unprivileged account with read access
+to the deployed artifacts. The encoder still shares host filesystem and network
+access available to its account. See [runtime settings](../README.md#limits-deadlines-and-storage)
+and [measurements](reviews/performance-and-security.md#fixture-measurements).
+
+The API also accepts `APP_VERSION` (health output),
 `PORT`, `CORS_ORIGIN`, `ENABLE_OTEL` (off by default), and `OTEL_LOG_FILE`
 (default `logs/app.log` relative to the API working directory). When telemetry
 is enabled, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_TRACES_SAMPLER`,
