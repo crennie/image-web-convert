@@ -1,8 +1,8 @@
 import { createPortal } from 'react-dom';
 import {
-    useCallback,
     useEffect,
     useId,
+    useLayoutEffect,
     useRef,
     useState,
     type ReactNode,
@@ -28,40 +28,71 @@ export function StatusHelp({
         undefined,
     );
     const trigger = useRef<HTMLButtonElement>(null);
+    const tooltip = useRef<HTMLSpanElement>(null);
     const [open, setOpen] = useState(false);
     const hide = () => {
+        if (!open) return;
+        clearTimeout(hideTimer.current);
         hideTimer.current = setTimeout(() => {
             if (document.activeElement !== trigger.current) setOpen(false);
         }, 150);
     };
-    const [position, setPosition] = useState({ top: 0, left: 0 });
-    const updatePosition = useCallback(() => {
-        const rect = trigger.current?.getBoundingClientRect();
-        if (rect)
-            setPosition({
-                top: Math.min(
-                    rect.bottom + 6,
-                    Math.max(8, window.innerHeight - 160),
-                ),
-                left: Math.max(8, Math.min(rect.left, window.innerWidth - 272)),
-            });
-    }, []);
-    useEffect(() => {
-        const dismissOrReposition = () => {
-            if (document.activeElement === trigger.current) updatePosition();
+    useLayoutEffect(() => {
+        const anchor = trigger.current;
+        const bubble = tooltip.current;
+        if (!open || !anchor || !bubble) return;
+
+        const position = () => {
+            const rect = anchor.getBoundingClientRect();
+            const { width, height } = bubble.getBoundingClientRect();
+            const margin = 8;
+            const gap = 4;
+            const below = rect.bottom + gap;
+            const maxTop =
+                document.documentElement.clientHeight - height - margin;
+            const maxLeft =
+                document.documentElement.clientWidth - width - margin;
+            const top = below <= maxTop ? below : rect.top - height - gap;
+            bubble.style.top = `${Math.max(margin, Math.min(top, maxTop))}px`;
+            bubble.style.left = `${Math.max(margin, Math.min(rect.left, maxLeft))}px`;
+        };
+        const dismissOrReposition = (event: Event) => {
+            if (event.target instanceof Node && bubble.contains(event.target))
+                return;
+            if (document.activeElement === anchor) position();
             else setOpen(false);
         };
+        position();
         window.addEventListener('scroll', dismissOrReposition, true);
         window.addEventListener('resize', dismissOrReposition);
         return () => {
-            clearTimeout(hideTimer.current);
             window.removeEventListener('scroll', dismissOrReposition, true);
             window.removeEventListener('resize', dismissOrReposition);
         };
-    }, [updatePosition]);
+    }, [open, help]);
+    useEffect(() => {
+        if (!open) return;
+        const dismissOnEscape = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') setOpen(false);
+        };
+        const dismissOutside = (event: PointerEvent) => {
+            if (
+                event.target instanceof Node &&
+                !trigger.current?.contains(event.target) &&
+                !tooltip.current?.contains(event.target)
+            )
+                setOpen(false);
+        };
+        document.addEventListener('keydown', dismissOnEscape);
+        document.addEventListener('pointerdown', dismissOutside);
+        return () => {
+            clearTimeout(hideTimer.current);
+            document.removeEventListener('keydown', dismissOnEscape);
+            document.removeEventListener('pointerdown', dismissOutside);
+        };
+    }, [open]);
     const show = () => {
         clearTimeout(hideTimer.current);
-        updatePosition();
         setOpen(true);
     };
     const Icon =
@@ -82,32 +113,26 @@ export function StatusHelp({
                 ref={trigger}
                 type="button"
                 aria-describedby={open ? id : undefined}
-                className="inline-flex items-center gap-2 text-left underline decoration-dotted underline-offset-4"
+                className="inline-flex min-h-7 max-w-full cursor-help items-center gap-2 rounded-sm text-left underline decoration-dotted underline-offset-4 hover:decoration-solid"
                 onFocus={show}
                 onBlur={() => setOpen(false)}
                 onClick={show}
-                onKeyDown={(event) => {
-                    if (event.key === 'Escape') {
-                        event.stopPropagation();
-                        setOpen(false);
-                    }
-                }}
             >
                 <Icon
                     aria-hidden="true"
                     className={`size-3.5 shrink-0 ${tone === 'busy' ? 'motion-safe:animate-spin' : tone === 'success' ? 'text-primary' : tone === 'warning' ? 'text-destructive' : 'text-muted-foreground'}`}
                 />
-                <span>{children}</span>
+                <span className="min-w-0 wrap-anywhere">{children}</span>
             </button>
             {open &&
                 createPortal(
                     <span
                         id={id}
+                        ref={tooltip}
                         role="tooltip"
                         onMouseEnter={() => clearTimeout(hideTimer.current)}
                         onMouseLeave={hide}
-                        style={position}
-                        className="fixed z-50 w-64 max-w-[75vw] rounded-lg bg-gray-950 p-3 text-sm font-normal text-white shadow-lg"
+                        className="fixed top-0 left-0 z-50 max-h-[calc(100dvh-1rem)] w-64 max-w-[calc(100%-1rem)] overflow-auto rounded-lg border border-surface bg-foreground p-3 text-sm font-normal text-surface shadow-lg"
                     >
                         {help}
                     </span>,

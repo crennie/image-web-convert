@@ -18,13 +18,13 @@ function LeaveDialog({
         <Modal
             open={open}
             title={active ? 'Leave this conversion?' : 'Leave these results?'}
+            description={
+                active
+                    ? 'Leaving stops uploads and requests cancellation when possible. Active processing may finish, but you will lose access to these results from this page.'
+                    : 'Download the images you want to keep before leaving. You will lose access to this batch from this page.'
+            }
             onClose={onStay}
         >
-            <p>
-                {active
-                    ? 'Leaving stops uploads and requests cancellation when possible. Active processing may finish, but you will lose access to these results from this page.'
-                    : 'Download the images you want to keep before leaving. You will lose access to this batch from this page.'}
-            </p>
             <div className="mt-6 flex flex-wrap justify-end gap-3">
                 <Button autoFocus variant="secondary" onClick={onStay}>
                     Stay on this batch

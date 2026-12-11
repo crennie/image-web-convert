@@ -49,6 +49,28 @@ it('reveals conversion controls only with files and retains format after removin
     choose(container, [png()]);
     expect(screen.getByLabelText('Output format')).toHaveValue('image/png');
 });
+it('keeps focus on the next removal action and announces the first and last selection changes', () => {
+    const { container } = render(<Harness />);
+    const count = screen.getByText('No files selected.');
+    const [first, middle, last] = ['first.png', 'middle.png', 'last.png'];
+    choose(
+        container,
+        [first, middle, last].map(
+            (name) => new File(['x'], name, { type: 'image/png' }),
+        ),
+    );
+    expect(count).toHaveTextContent('3 files ready to upload.');
+    const remove = (name: string) =>
+        screen.getByRole('button', { name: `Remove ${name}` });
+    remove(middle).focus();
+    fireEvent.click(remove(middle));
+    expect(remove(last)).toHaveFocus();
+    fireEvent.click(remove(last));
+    expect(remove(first)).toHaveFocus();
+    fireEvent.click(remove(first));
+    expect(screen.getByRole('button', { name: 'Choose images' })).toHaveFocus();
+    expect(count).toHaveTextContent('No files selected.');
+});
 it('falls back on decode failure and handles placeholder failure without preventing conversion', () => {
     const { container } = render(<Harness />);
     choose(container, [png()]);
@@ -88,9 +110,13 @@ it('highlights page drags, adds only target drops, and clears feedback', () => {
     const zone = screen.getByTestId('selection-dropzone');
     fireEvent.dragEnter(document.body, { dataTransfer });
     expect(zone.className).toContain('ring-2');
+    fireEvent.dragOver(document.body, { dataTransfer });
+    expect(dataTransfer.dropEffect).toBe('none');
     fireEvent.drop(document.body, { dataTransfer });
     expect(screen.queryByText('one.png')).not.toBeInTheDocument();
     fireEvent.dragEnter(zone, { dataTransfer });
+    fireEvent.dragOver(zone, { dataTransfer });
+    expect(dataTransfer.dropEffect).toBe('copy');
     expect(screen.getByText('Release to add images')).toBeInTheDocument();
     fireEvent.drop(zone, { dataTransfer });
     expect(screen.getByText('one.png')).toBeInTheDocument();

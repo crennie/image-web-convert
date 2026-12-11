@@ -1,5 +1,34 @@
+import type { Locator } from '@playwright/test';
 import { firstImage } from '../fixtures/images';
 import { test, expect } from '../support/application';
+
+// The controls and panel surfaces used below have opaque sRGB colors.
+function luminance(rgb: string) {
+    const match = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(rgb);
+    if (!match)
+        throw new Error(`Expected an opaque RGB color, received ${rgb}`);
+    const [r, g, b] = match.slice(1).map((value) => {
+        const channel = Number(value) / 255;
+        return channel <= 0.04045
+            ? channel / 12.92
+            : ((channel + 0.055) / 1.055) ** 2.4;
+    });
+    return r * 0.2126 + g * 0.7152 + b * 0.0722;
+}
+
+async function contrast(
+    element: Locator,
+    property: 'color' | 'borderTopColor' | 'outlineColor',
+    surface = element,
+) {
+    const [ink, background] = await Promise.all([
+        element.evaluate((el, key) => getComputedStyle(el)[key], property),
+        surface.evaluate((el) => getComputedStyle(el).backgroundColor),
+    ]);
+    const a = luminance(ink);
+    const b = luminance(background);
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
 
 test('built SSR keeps missing-page details private and makes no font request', async ({
     page,
@@ -47,19 +76,41 @@ for (const colorScheme of ['light', 'dark'] as const) {
                     ? 'rgb(8, 107, 100)'
                     : 'rgb(128, 222, 208)',
             );
-            await convert.focus();
+            await page.keyboard.press('Tab');
+            const skip = page.getByRole('link', {
+                name: 'Skip to main content',
+            });
+            await expect(skip).toBeFocused();
+            await expect(skip).toBeInViewport();
+            await skip.press('Enter');
+            const main = page.getByRole('main');
+            await expect(main).toBeFocused();
+            await expect(page).toHaveURL('/');
+            await page.keyboard.press('Tab');
+            await expect(convert).toBeFocused();
             await expect(convert).toHaveCSS('outline-style', 'solid');
             await expect(convert).toHaveCSS('outline-width', '3px');
-            await convert.click();
+            await convert.press('Enter');
             await expect(
                 page.getByRole('heading', { name: 'Convert images' }),
             ).toBeVisible();
+            await expect(main).toBeFocused();
+            await expect(page).toHaveTitle(
+                'Convert images | Image Web Converter',
+            );
             await expect(body).toHaveCSS('background-color', background);
             await expect(body).toHaveCSS('background-image', /radial-gradient/);
             await expect(
                 page.getByRole('combobox', { name: 'Output format' }),
             ).toHaveCount(0);
-            await page.locator('input[type=file]').setInputFiles(firstImage);
+            await page.locator('input[type=file]').setInputFiles([
+                firstImage,
+                {
+                    name: 'notes.txt',
+                    mimeType: 'text/plain',
+                    buffer: Buffer.from('example'),
+                },
+            ]);
             const select = page.getByRole('combobox', {
                 name: 'Output format',
             });
@@ -71,51 +122,39 @@ for (const colorScheme of ['light', 'dark'] as const) {
             );
             await select.selectOption('image/png');
             await expect(select).toHaveValue('image/png');
-            await expect(
-                page.getByRole('button', { name: 'Start conversion' }),
-            ).toBeEnabled();
-            await expect(
-                page.getByRole('button', {
-                    name: 'Choose images',
-                    exact: true,
-                }),
-            ).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-            // Validate actual rendered text/surface contrast, including native controls.
-            for (const locator of [
-                body,
-                select,
-                page.getByRole('button', {
-                    name: 'Choose images',
-                    exact: true,
-                }),
-            ]) {
-                const contrast = await locator.evaluate((element) => {
-                    const style = getComputedStyle(element);
-                    const luminance = (color: string) => {
-                        const channels = (color.match(/[\d.]+/g) ?? [])
-                            .slice(0, 3)
-                            .map(Number)
-                            .map((value) => {
-                                const channel = value / 255;
-                                return channel <= 0.04045
-                                    ? channel / 12.92
-                                    : ((channel + 0.055) / 1.055) ** 2.4;
-                            });
-                        return (
-                            channels[0] * 0.2126 +
-                            channels[1] * 0.7152 +
-                            channels[2] * 0.0722
-                        );
-                    };
-                    const text = luminance(style.color);
-                    const surface = luminance(style.backgroundColor);
-                    return (
-                        (Math.max(text, surface) + 0.05) /
-                        (Math.min(text, surface) + 0.05)
-                    );
-                });
-                expect(contrast).toBeGreaterThanOrEqual(4.5);
+            const choose = page.getByRole('button', {
+                name: 'Choose images',
+                exact: true,
+            });
+            const start = page.getByRole('button', {
+                name: 'Start conversion',
+            });
+            const panel = page.getByRole('region', { name: 'Select images' });
+            await expect(start).toBeEnabled();
+            const errors = page.getByRole('list', { name: 'Selection errors' });
+            await expect(errors).toContainText('notes.txt');
+            expect(
+                await contrast(errors, 'color', panel),
+            ).toBeGreaterThanOrEqual(4.5);
+            for (const element of [body, select, choose, start]) {
+                expect(await contrast(element, 'color')).toBeGreaterThanOrEqual(
+                    4.5,
+                );
             }
+            for (const element of [
+                select,
+                choose,
+                page.getByTestId('selection-dropzone'),
+            ]) {
+                expect(
+                    await contrast(element, 'borderTopColor', panel),
+                ).toBeGreaterThanOrEqual(3);
+            }
+            await select.focus();
+            await expect(select).toHaveCSS('outline-style', 'solid');
+            expect(
+                await contrast(select, 'outlineColor', panel),
+            ).toBeGreaterThanOrEqual(3);
             expect(
                 await page.evaluate(
                     () =>

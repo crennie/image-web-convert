@@ -14,17 +14,17 @@ export function getButtonStyles({
     className?: string;
 }) {
     return cn(
+        'inline-flex min-h-11 items-center justify-center gap-2 text-base font-semibold leading-snug rounded-xl decoration-0 cursor-pointer border border-transparent motion-safe:transition-[background-color,filter] motion-safe:duration-150',
         variant === 'primary'
-            ? ' py-3 px-8 bg-primary text-primary-foreground shadow-sm'
+            ? 'py-3 px-8 bg-primary text-primary-foreground shadow-sm hover:brightness-95 active:brightness-90'
             : null,
         variant === 'secondary'
-            ? ' py-3 px-8 bg-secondary text-secondary-foreground shadow-sm'
+            ? 'py-3 px-8 border-control-border bg-secondary text-secondary-foreground shadow-sm hover:brightness-95 active:brightness-90'
             : null,
         variant === 'ghost'
-            ? 'bg-transparent text-foreground shadow-none'
+            ? 'bg-transparent text-foreground shadow-none hover:bg-muted active:bg-secondary'
             : null,
-        'inline-flex min-h-11 items-center justify-center gap-2 text-base font-semibold leading-snug rounded-xl decoration-0 cursor-pointer border border-transparent motion-safe:transition-colors hover:brightness-95 disabled:hover:brightness-100',
-        'disabled:opacity-70 disabled:cursor-not-allowed',
+        'disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground disabled:border-border disabled:shadow-none disabled:brightness-100',
         className,
     );
 }

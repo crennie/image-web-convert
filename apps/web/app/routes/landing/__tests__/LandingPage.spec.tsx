@@ -67,7 +67,7 @@ describe('LandingPage', () => {
             screen.getByText(/strip metadata, compress, resize, and reformat/i),
         ).toBeInTheDocument();
         expect(
-            screen.getByText(/web-ready visuals that boost page performance/i),
+            screen.getByText(/individually or together as a zip file/i),
         ).toBeInTheDocument();
     });
 
@@ -90,13 +90,22 @@ describe('LandingPage', () => {
 
         // Step headings
         expect(
-            screen.getByRole('heading', { level: 3, name: /step 1/i }),
+            screen.getByRole('heading', {
+                level: 3,
+                name: /choose your images/i,
+            }),
         ).toBeInTheDocument();
         expect(
-            screen.getByRole('heading', { level: 3, name: /step 2/i }),
+            screen.getByRole('heading', {
+                level: 3,
+                name: /follow conversion progress/i,
+            }),
         ).toBeInTheDocument();
         expect(
-            screen.getByRole('heading', { level: 3, name: /step 3/i }),
+            screen.getByRole('heading', {
+                level: 3,
+                name: /download your images/i,
+            }),
         ).toBeInTheDocument();
     });
 

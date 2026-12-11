@@ -24,32 +24,30 @@ export function LandingPage({
                     <h1 className="font-bold text-4xl sm:text-6xl tracking-tight">
                         Image Web Convert
                     </h1>
-                    <div className="mt-5 text-xl sm:text-2xl font-medium text-primary">
-                        Convert Your Images For Web Display
-                    </div>
-                    <div className="mt-5 leading-relaxed text-base sm:text-lg text-muted-foreground">
+                    <p className="mt-5 text-xl sm:text-2xl font-medium text-secondary-foreground dark:text-primary">
+                        Convert your images for web display
+                    </p>
+                    <p className="mt-5 leading-relaxed text-base sm:text-lg text-muted-foreground">
                         Strip metadata, compress, resize, and reformat your
-                        pictures with one click. Deliver web-ready visuals that
-                        boost page performance with streamlined image
-                        anonymization and conversion.
-                    </div>
+                        pictures. Download the results individually or together
+                        as a ZIP file.
+                    </p>
                 </div>
-                <div className="">
-                    <NavButton href="conversion" variant="primary">
-                        Convert Files
-                    </NavButton>
-                </div>
+                <NavButton href="conversion" variant="primary">
+                    Convert Files
+                </NavButton>
 
-                <div className="mt-6 w-full max-w-6xl flex flex-col gap-4">
-                    <h2 className="font-bold text-xl">Conversion Process</h2>
-                    <div className="flex flex-col md:flex-row gap-6 md:gap-6">
-                        <div className="surface-panel w-full md:w-1/3">
+                <section className="mt-6 w-full max-w-6xl flex flex-col gap-4">
+                    <h2 className="font-bold text-xl">Conversion process</h2>
+                    {/* eslint-disable-next-line jsx-a11y/no-redundant-roles -- Keep list semantics in WebKit when Tailwind removes the markers. */}
+                    <ol role="list" className="grid gap-6 lg:grid-cols-3">
+                        <li className="surface-panel">
                             <h3 className="mb-4 font-semibold text-lg text-primary">
-                                Step 1
+                                Step 1. Choose your images
                             </h3>
                             <div>
-                                Select your image files, output format, and
-                                click <strong>Start</strong>.
+                                Choose image files and an output format, then
+                                select <strong>Start conversion</strong>.
                                 <ul className="list-disc pl-4">
                                     <li>
                                         Supported images: <br />
@@ -73,10 +71,10 @@ export function LandingPage({
                                     </li>
                                 </ul>
                             </div>
-                        </div>
-                        <div className="surface-panel w-full md:w-1/3">
+                        </li>
+                        <li className="surface-panel">
                             <h3 className="mb-4 font-semibold text-lg text-primary">
-                                Step 2
+                                Step 2. Follow conversion progress
                             </h3>
                             <div>
                                 Your images are uploaded and automatically
@@ -96,10 +94,10 @@ export function LandingPage({
                                     </li>
                                 </ul>
                             </div>
-                        </div>
-                        <div className="surface-panel w-full md:w-1/3">
+                        </li>
+                        <li className="surface-panel">
                             <h3 className="mb-4 font-semibold text-lg text-primary">
-                                Step 3
+                                Step 3. Download your images
                             </h3>
                             <div>
                                 Download your converted images directly.
@@ -118,9 +116,9 @@ export function LandingPage({
                                     </li>
                                 </ul>
                             </div>
-                        </div>
-                    </div>
-                </div>
+                        </li>
+                    </ol>
+                </section>
             </div>
         </PageLayout>
     );

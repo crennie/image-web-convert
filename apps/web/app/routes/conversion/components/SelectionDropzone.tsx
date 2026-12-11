@@ -34,11 +34,14 @@ export function SelectionDropzone({
             if (!depth) reset();
         };
         const over = (event: DragEvent) => {
-            if (event.dataTransfer?.types.includes('Files'))
-                event.preventDefault();
+            if (!event.dataTransfer?.types.includes('Files')) return;
+            event.preventDefault();
+            // The enabled dropzone changes this to "copy" on the bubble phase.
+            event.dataTransfer.dropEffect = 'none';
         };
         const drop = (event: DragEvent) => {
-            over(event);
+            if (event.dataTransfer?.types.includes('Files'))
+                event.preventDefault();
             reset();
         };
         window.addEventListener('dragenter', enter, true);
@@ -61,7 +64,7 @@ export function SelectionDropzone({
         <div
             {...rootProps}
             data-testid="selection-dropzone"
-            className={`flex flex-col items-center justify-center gap-3 rounded-xl border-2 border-dashed px-4 text-center motion-safe:transition-colors ${populated ? 'py-4' : 'py-10'} ${active ? 'border-primary bg-primary/10 ring-2 ring-primary/30' : 'border-border bg-muted/30'}`}
+            className={`flex flex-col items-center justify-center gap-3 rounded-xl border-2 border-dashed px-4 text-center motion-safe:transition-colors ${populated ? 'py-4' : 'py-10'} ${active ? 'border-primary bg-primary/10 ring-2 ring-primary/30' : 'border-control-border bg-muted/30'}`}
         >
             <input
                 {...inputProps}

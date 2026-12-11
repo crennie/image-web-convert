@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type Ref } from 'react';
 import { StatusHelp } from '../../../components/StatusHelp';
 import { BatchNavigationGuard } from './BatchNavigationGuard';
 import type {
@@ -39,6 +39,7 @@ function DownloadIcon({
 }
 
 export function ConversionOperationStatus({
+    headingRef,
     operation,
     uploads,
     cancelling,
@@ -55,6 +56,7 @@ export function ConversionOperationStatus({
     ConversionClientState,
     'uploads' | 'cancelling' | 'uploadsStopped' | 'downloading' | 'errors'
 > & {
+    headingRef?: Ref<HTMLHeadingElement>;
     operation: ApiConversionOperation;
     localFiles?: LocalConversionFile[];
     onNewBatch?: () => void;
@@ -113,7 +115,9 @@ export function ConversionOperationStatus({
             aria-label="Conversion operation"
             className="surface-panel flex flex-col gap-4"
         >
-            <h1 className="text-2xl font-bold">Image conversion</h1>
+            <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-bold">
+                Image conversion
+            </h1>
             <p>
                 Session expires at{' '}
                 <time dateTime={operation.expiresAt}>
@@ -121,7 +125,12 @@ export function ConversionOperationStatus({
                 </time>{' '}
                 (local time). Download completed images before then.
             </p>
-            <div role="status" aria-live="polite" aria-atomic="true">
+            <div
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+                className="rounded-xl bg-muted px-4 py-3"
+            >
                 <p>
                     Operation:{' '}
                     <StatusHelp
@@ -142,10 +151,18 @@ export function ConversionOperationStatus({
                     </StatusHelp>
                 </p>
                 {!finished && (
-                    <p>
-                        {operation.counts.settled} of{' '}
-                        {operation.counts.expected} files finished
-                    </p>
+                    <>
+                        <p className="font-medium tabular-nums">
+                            {operation.counts.settled} of{' '}
+                            {operation.counts.expected} files finished
+                        </p>
+                        <progress
+                            aria-hidden="true"
+                            value={operation.counts.settled}
+                            max={operation.counts.expected}
+                            className="my-1.5 block h-2 w-full max-w-sm accent-primary"
+                        />
+                    </>
                 )}
                 <p>
                     {[
@@ -190,7 +207,7 @@ export function ConversionOperationStatus({
                         expanded: !value.expanded,
                     }))
                 }
-                className="flex min-h-11 items-center justify-between gap-3 text-left font-semibold"
+                className="flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-lg border border-control-border px-3 text-left font-semibold hover:bg-secondary hover:text-secondary-foreground motion-safe:transition-colors"
             >
                 Files ({operation.files.length})
                 <FaChevronDown

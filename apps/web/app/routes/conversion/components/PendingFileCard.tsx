@@ -1,32 +1,48 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Button } from '@image-web-convert/ui';
 import type { LocalConversionFile } from '../conversionController';
 
 export function PendingFileCard({
     item,
     disabled,
+    removeId,
     onRemove,
 }: {
     item: LocalConversionFile;
     disabled: boolean;
-    onRemove: (file: LocalConversionFile) => void;
+    removeId: string;
+    onRemove: () => void;
 }) {
+    // Only a name that needs scrolling adds a stop to the keyboard sequence.
+    const [scrollable, setScrollable] = useState(true);
+    const observeFilename = useCallback((element: HTMLDivElement | null) => {
+        if (!element || typeof ResizeObserver === 'undefined') return;
+        const observer = new ResizeObserver(() => {
+            setScrollable(element.scrollWidth > element.clientWidth);
+        });
+        observer.observe(element);
+        return () => observer.disconnect();
+    }, []);
     return (
         <li className="flex w-55 max-w-full min-w-0 flex-col gap-3 rounded-xl border border-border bg-muted p-4">
             <Preview key={item.previewUrl ?? 'missing'} item={item} />
             <div
-                tabIndex={0}
-                role="region"
-                aria-label={`Filename: ${item.file.name}`}
+                ref={observeFilename}
+                tabIndex={scrollable ? 0 : undefined}
+                role={scrollable ? 'region' : undefined}
+                aria-label={
+                    scrollable ? `Filename: ${item.file.name}` : undefined
+                }
                 className="w-full overflow-x-auto whitespace-nowrap rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
             >
                 {item.file.name}
             </div>
             <Button
+                id={removeId}
                 variant="secondary"
                 disabled={disabled}
                 aria-label={`Remove ${item.file.name}`}
-                onClick={() => onRemove(item)}
+                onClick={onRemove}
             >
                 Remove
             </Button>

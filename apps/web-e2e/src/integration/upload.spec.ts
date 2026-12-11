@@ -753,6 +753,16 @@ test('pending cards stay uniform with scrollable names and a working local fallb
         elements.map((element) => element.getBoundingClientRect().width),
     );
     expect(widths[0]).toBe(widths[1]);
+    await expect(
+        cards.first().getByText(firstImage.name, { exact: true }),
+    ).not.toHaveAttribute('tabindex');
+    const browse = page.getByRole('button', { name: 'Choose images' });
+    await browse.focus();
+    await browse.press('Tab');
+    const removeFirst = page.getByRole('button', {
+        name: `Remove ${firstImage.name}`,
+    });
+    await expect(removeFirst).toBeFocused();
     const filename = page.getByRole('region', {
         name: `Filename: ${longName}`,
         exact: true,
@@ -762,7 +772,8 @@ test('pending cards stay uniform with scrollable names and a working local fallb
             (element) => element.scrollWidth > element.clientWidth,
         ),
     ).toBe(true);
-    await filename.focus();
+    await removeFirst.press('Tab');
+    await expect(filename).toBeFocused();
     await filename.press('End');
     expect(
         await page.evaluate(

@@ -10,11 +10,13 @@ export function ConversionErrorBoundary({
             ? error.message
             : error;
     return (
-        <div role="alert">
-            <p>Something went wrong:</p>
-            {typeof message === 'string' && (
-                <div className="text-lg text-destructive">{message}</div>
-            )}
+        <section className="surface-panel my-6">
+            <div role="alert">
+                <h1 className="text-2xl font-bold">Something went wrong</h1>
+                {typeof message === 'string' && (
+                    <p className="mt-2 text-foreground">{message}</p>
+                )}
+            </div>
             <Button
                 variant="primary"
                 className="mt-4"
@@ -22,6 +24,6 @@ export function ConversionErrorBoundary({
             >
                 Try again
             </Button>
-        </div>
+        </section>
     );
 }

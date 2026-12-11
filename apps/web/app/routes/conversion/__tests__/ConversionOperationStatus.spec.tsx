@@ -449,3 +449,18 @@ it('removes open status help and its pending hide timer on unmount', () => {
         vi.useRealTimers();
     }
 });
+
+it('dismisses hovered help with Escape or an outside tap while leaving focus in place', () => {
+    render(<StatusHelp help="Conversion is ready">Ready</StatusHelp>);
+    const trigger = screen.getByRole('button', { name: 'Ready' });
+    fireEvent.mouseEnter(trigger);
+    expect(screen.getByRole('tooltip')).toBeVisible();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    fireEvent.mouseLeave(trigger);
+    fireEvent.mouseEnter(trigger);
+    expect(screen.getByRole('tooltip')).toBeVisible();
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    expect(trigger).not.toHaveFocus();
+});

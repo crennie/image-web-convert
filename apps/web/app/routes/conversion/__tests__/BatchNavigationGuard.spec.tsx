@@ -37,6 +37,11 @@ it.each([true, false])(
         expect(await screen.findByRole('dialog')).toHaveAccessibleName(
             active ? 'Leave this conversion?' : 'Leave these results?',
         );
+        expect(screen.getByRole('dialog')).toHaveAccessibleDescription(
+            active
+                ? /Leaving stops uploads/
+                : /Download the images you want to keep/,
+        );
         fireEvent.click(
             screen.getByRole('button', { name: 'Stay on this batch' }),
         );
