@@ -5,17 +5,12 @@ Date: 2026-10-02
 
 ## Context
 
-The current application needs asynchronous conversion, bounded concurrent uploads, durable results, and restart recovery for local single-user use. Admission claims, the scheduler, and download leases share process memory, while operation state and files persist on disk. This ADR records the existing design.
+The private installation needs to resume queued work and serve completed images after an API restart. Scheduling, upload claims, disk reservations and download leases all depend on one view of active work.
 
 ## Decision
 
-Run conversion scheduling inside one persistent API process with exclusive ownership of its filesystem storage root. Persist sessions, operation snapshots, accepted inputs, outputs, and commit evidence there. Recover the root before the API listens.
+One persistent API process owns the conversion runtime. Before cleanup or recovery, it takes an exclusive SQLite lock on `UPLOAD_DIR/.api-owner.sqlite` and holds it through shutdown. A competing process fails startup. The OS releases the lock when the owner exits. Sessions, operations, image files and receipts live in the filesystem alongside the lock file. [Ownership implementation](../../../apps/api/src/services/storage-ownership.ts) · [Storage layout](../static/data.md)
 
 ## Consequences
 
-The design has no separate queue, worker service, or database to operate. FIFO scheduling, claims, and cleanup can coordinate inside one process. A shared storage root cannot safely be served by multiple API processes; horizontal scaling would require a new ownership and coordination design. The API now delegates native image work to a killable child while retaining scheduler and storage ownership.
-
-## Alternatives
-
-- A shared queue and separate workers would support distributed processing but require durable cross-process coordination and new infrastructure.
-- A database or object store could provide different durability and scaling properties, with more deployment and migration work.
+The operator preserves a private local volume with working filesystem locks across restarts. Each encoder child receives an open input descriptor and returns metadata and bytes to the API. Only the API publishes files and manages the queue. Sharing work across API replicas would require cross-process coordination. [Deployment](../static/deployment.md) · [Restart recovery](../dynamic/recover-conversion.md)

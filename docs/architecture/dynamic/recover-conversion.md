@@ -1,6 +1,6 @@
-# Recover Conversion After Restart
+# Restart recovery
 
-**Initiator:** API process startup after an interruption. **Scope:** recovery before the process listens for requests.
+The API acquires the volume lock before it touches request staging or session data. Recovery runs on startup and ends with an initial sweep for expired sessions and ready work. [Process entry point](../../../apps/api/src/main.ts) · [Runtime](../../../apps/api/src/services/conversion-runtime.service.ts)
 
 ```mermaid
 sequenceDiagram
@@ -9,21 +9,27 @@ sequenceDiagram
     participant Store as Conversion storage
     participant Disk as Local filesystem
 
-    Main->>Disk: Remove abandoned request staging
+    Main->>Disk: Lock the storage root
+    Main->>Main: Check encoder installation
+    Main->>Disk: Remove abandoned legacy request staging
     Main->>Runtime: Start
     Runtime->>Store: Discover operation directories
     loop Each operation session
-        Store->>Disk: Restrict existing operation directories and regular files to owner-only modes
-        Store->>Disk: Read operation, inputs, outputs, commit receipts
-        Store->>Store: Validate completed outputs and reconcile valid receipts
-        Store->>Store: Mark uncommitted processing file interrupted
-        Store->>Store: Check remaining accepted inputs and expiry
-        Store->>Disk: Persist reconciled snapshot; prune incomplete artifacts
+        Store->>Disk: Restrict directories and regular files to owner-only access
+        Store->>Disk: Read operation, receipts, outputs and inputs
+        Store->>Store: Reconcile file outcomes and apply expiry
+        Store->>Disk: Persist reconciled state and remove incomplete artifacts
     end
     Runtime->>Runtime: Sweep expired sessions and wake ready work
-    Main->>Main: Listen; report ready
+    Main->>Main: Listen and mark ready
 ```
 
-Session discovery treats filesystem inspection failures as storage I/O, including failures without an errno code. Malformed stored paths remain a separate validation failure.
+| Evidence on disk                                                                       | Recovery action                                                                                                                                                                             |
+| -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A processing slot has a valid receipt, matching metadata and image digest.             | Complete the slot using the receipt's original finish time.                                                                                                                                 |
+| A processing slot has no receipt.                                                      | Settle the interrupted file and remove unpublished artifacts. For a live operation without a stop reason, the file error is `processing_interrupted`. Other eligible uploads can still run. |
+| An uploaded slot in a live operation has missing bytes or a fingerprint mismatch.      | Fail that slot with `storage_error`.                                                                                                                                                        |
+| A receipt is malformed, its artifacts disagree, or a completed slot lacks its receipt. | Report and block the affected session. Recovery continues for healthy sessions.                                                                                                             |
+| An inspection, read, write or cleanup encounters a filesystem I/O fault.               | Halt recovery. Uncertain data stays available for the next startup to reconcile.                                                                                                            |
 
-Valid committed output survives restart. Existing regular files in each discovered operation's storage directories are restricted to mode `0600`, and those directories to `0700`, before requests resume. Symlinks are not chmod targets. A processing file without valid commit evidence becomes `processing_interrupted`; later accepted files can still run if the operation is eligible. Missing or malformed commit artifacts are isolated to the affected session, while a filesystem read failure during evidence verification is a fatal storage fault even when it has no errno code. Missing or corrupt accepted input becomes a file storage failure; a filesystem read fault while verifying it stops recovery without changing that file's state. Cleanup faults likewise stop recovery so orphan removal can be retried. Invalid session records are isolated and reported; a fatal storage or cleanup fault stops scheduling/readiness and makes the production API begin bounded graceful shutdown with a nonzero exit. Cleanup of expired operation, create-only, and legacy data waits for active leases. This recovery is owned by one API process and must finish before it serves conversion requests.
+Storage restores mode `0700` on each operation directory and its input, staging and receipt directories, and `0600` on their regular files. It skips symlinks when restoring file modes. Once the API is serving requests, a fatal storage fault drops readiness and starts bounded shutdown with a nonzero exit. The periodic sweep also reclaims expired sessions after their active leases settle. [Storage recovery](../../../apps/api/src/services/conversion-storage.service.ts) · [Session retention](../../../apps/api/src/services/session-retention.service.ts)

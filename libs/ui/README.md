@@ -1,5 +1,5 @@
 # UI library
 
-Shared React components, session context, and file-selection hooks for the web app. The active conversion route uses `useFileItems`, `useDropzone`, and `FILE_UPLOAD_CONFIG`; it owns upload transport, progress, and downloads itself.
+The web app uses this library for navigation, page layout, in-memory session credentials, and file selection. In the conversion screen, `useDropzone` accepts input and `useFileItems` manages the selection and preview URLs. The route controller submits the manifest, coordinates uploads, polls for results and starts downloads. [Public exports](src/index.ts) · [Conversion controller](../../apps/web/app/routes/conversion/conversionController.ts)
 
-The public entry point is [`src/index.ts`](src/index.ts). Run unit tests with `node tools/nx.mjs test @image-web-convert/ui` from the repository root. Build with `node tools/nx.mjs build @image-web-convert/ui`.
+From the repository root, run `node tools/nx.mjs test @image-web-convert/ui` or `node tools/nx.mjs build @image-web-convert/ui`.
