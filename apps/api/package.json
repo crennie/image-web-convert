@@ -58,6 +58,15 @@
                     "command": "npm install --package-lock-only --omit=dev --legacy-peer-deps --ignore-scripts"
                 }
             },
+            "preview": {
+                "executor": "@nx/web:file-server",
+                "options": {
+                    "buildTarget": "@image-web-convert/api:build",
+                    "host": "127.0.0.1",
+                    "port": 8080,
+                    "cors": false
+                }
+            },
             "serve": {
                 "continuous": true,
                 "executor": "@nx/js:node",
